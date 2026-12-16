@@ -11,6 +11,7 @@ const costs = require('./costs');
 const research = require('./research');
 const fit = require('./fit');
 const roles = require('./roles');
+const picker = require('./picker');
 const websearch = require('./websearch');
 const llm = require('./llm');
 const { nameFromLinkedInUrl, parseCompaniesFile } = require('./files');
@@ -263,7 +264,9 @@ async function searchCandidates(src, org, params, opts = {}) {
   // on the web. Only results that themselves show the profile, the
   // designation and the employer are kept (see research.js).
   const providers = params.searchProviders || [];
-  const want = Number.isFinite(limit) ? limit : (params.candidatePool || params.peoplePerCompany || 0);
+  // `need` (when given) is how many people are actually wanted; `limit` may be
+  // wider so the picker has a choice. Paid web research only fills up to `need`.
+  const want = Number.isFinite(opts.need) ? opts.need : Number.isFinite(limit) ? limit : (params.candidatePool || params.peoplePerCompany || 0);
   let researched = null;
   if (params.research && providers.length && out.length < want) {
     const groups = params.priorities && params.priorities.length
@@ -466,8 +469,13 @@ async function resolvePeople(src, org, out, params, opts = {}) {
 // non-automatic runs, Replace, and tests.
 async function findPeople(src, org, params, opts = {}) {
   const source = sources.asSource(src);
-  const { pool } = await searchCandidates(source, org, params, { ...opts, limit: params.peoplePerCompany });
-  return resolvePeople(source, org, pool, params, opts);
+  // With the role-based picker, look at a wider set (still 0 credits) and keep
+  // the people who cover the buying group; otherwise stop at the first N found.
+  const n = params.peoplePerCompany;
+  const wide = params.picker === 'coverage' ? Math.min(Math.max(n * 3, n + 4), 25) : n;
+  const { pool } = await searchCandidates(source, org, params, { ...opts, limit: wide, need: n });
+  const chosen = params.picker === 'coverage' ? pickOrder(pool, { annotate: true }).slice(0, n) : pool;
+  return resolvePeople(source, org, chosen, params, opts);
 }
 
 // "Healthcare" should match Apollo's "hospital & health care", "Retail" its
@@ -568,6 +576,8 @@ async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename
           // Whole pool once (0 credits), then only the first batch goes through URL lookup now;
           // later batches are drawn from the pool by the automation rounds.
           const { pool, expansions } = await searchCandidates(source, org, params, { ...opts, llm: params.llm || null });
+          // Examine one of each buying role first, not just the top of the priority list.
+          if (params.picker === 'coverage') { const ordered = pickOrder(pool); pool.length = 0; pool.push(...ordered); }
           const batch = pool.splice(0, params.candidatePool);
           people = await resolvePeople(source, org, batch, params, opts);
           if (typeof onPool === 'function' && (batch.length || pool.length)) onPool(company, org, pool, expansions);
@@ -641,7 +651,7 @@ function sortRowsByActivity(rows) {
 // the profile (no data API has it). Company Status / Note explain rows
 // with nothing found. Nothing else, and never emails or phone numbers.
 const OUTPUT_COLUMNS = [
-  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['ICP Fit', 'icpFit'], ['Fit Reason', 'fitReason'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Verification', 'verification'], ['Verification Note', 'verificationNote'], ['Evidence', 'evidenceText'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
+  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Buying Role', 'buyingRole'], ['ICP Fit', 'icpFit'], ['Fit Reason', 'fitReason'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Verification', 'verification'], ['Verification Note', 'verificationNote'], ['Evidence', 'evidenceText'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
   ['LinkedIn URL', 'profileUrl'], ['Activity', 'activity'], ['Activity Proof', 'activityProof'], ['Activity Note', 'activityReason'], ['Last Activity', 'activityDate'], ['Connections', 'connections'], ['Followers', 'followers'],
   ['Note', 'note'], ['Company Website', 'companyWebsite'], ['Company LinkedIn URL', 'companyUrl']
 ];
@@ -661,7 +671,9 @@ function evidenceText(r) {
 function stampRow(r) {
   verify.stamp(r);
   r.evidenceText = evidenceText(r);
-  r.icpFit = ''; r.fitReason = '';
+  r.icpFit = ''; r.fitReason = ''; r.buyingRole = '';
+  if (verify.isPerson(r) && r.title) r.buyingRole = picker.buyingRole(r.title, r.icpRole).label;
+  if (r.priority == null) { const m = String(r.icpLabel || r.match || '').match(/Priority (\d+)/); if (m) r.priority = parseInt(m[1], 10); }
   if (verify.isPerson(r) && r.title && (r.searchTitles || []).length) {
     const f = fitOf(r.title, { titles: r.searchTitles, role: r.icpRole, label: r.icpLabel || r.match }, r.employees);
     r.icpFit = f.fit;
@@ -670,6 +682,13 @@ function stampRow(r) {
   return r;
 }
 const stamped = (rows) => rows.map(stampRow);
+
+// People in the order they should be kept or examined: one of each buying
+// role first, best score first (see picker.js). Scores use the rows' current
+// fit, verification and activity.
+function pickOrder(people, opts) {
+  return picker.order(people.map(stampRow), opts);
+}
 
 function toCsv(rows) {
   rows = stamped(rows);
@@ -710,4 +729,4 @@ function exportRows(rows, format) {
   return { buffer: Buffer.from(toCsv(rows), 'utf8'), contentType: 'text/csv; charset=utf-8', extension: 'csv' };
 }
 
-module.exports = { stampRow, fitOf, runJob, searchCandidates, resolvePeople, verifyTitle, applyProfileFacts, disqualified, personKey, companyRow, sortRowsByActivity, toTsv, titleMatches, excludedTitle, toCsv, toXlsx, exportRows, industryMatches, parseGeography, parseIcp, expandKeywords, findPeople, GEO_ALIASES, OUTPUT_COLUMNS };
+module.exports = { stampRow, fitOf, pickOrder, runJob, searchCandidates, resolvePeople, verifyTitle, applyProfileFacts, disqualified, personKey, companyRow, sortRowsByActivity, toTsv, titleMatches, excludedTitle, toCsv, toXlsx, exportRows, industryMatches, parseGeography, parseIcp, expandKeywords, findPeople, GEO_ALIASES, OUTPUT_COLUMNS };

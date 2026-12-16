@@ -124,6 +124,22 @@ order, a role fit for Priority 1 ahead of a listed Priority 2. "ICP Fit"
 and "Fit Reason" in the export say how each person was judged, in words.
 `ROLE_MATCHING=0` on the server keeps to listed designations only.
 
+**People are picked to cover the buying group.** Each person has a buying
+role: their job function and tier ("IT decision-maker" for Head / Director
+and above, "IT manager", "IT staff"), shown in the "Buying Role" column.
+The picker (`playwright-scraper/src/picker.js`) takes the best person of
+each role first, then the second best of each, so four slots at a company
+with IT and Finance people give an IT decision-maker and a Finance
+decision-maker before a second IT head. "Best" is a score: ICP fit, less
+10 for each priority step, plus 10 if Verified or 5 if Likely, plus 6 for
+HIGH or 3 for MEDIUM activity. It decides three things: which candidates
+are examined first, which people a plain run keeps (it looks at up to
+three times the number asked for, at 0 credits, and keeps the best
+spread), and which HIGH/MEDIUM people the automation keeps. A company with
+one role only is simply best score first. The points are rules, not
+measured weights. `PICKER=priority` on the server goes back to
+priority-list order.
+
 **Designations are never invented.** The Designation column carries what
 LinkedIn shows: the web-search result title when the profile is found,
 replaced by the profile's current position once the activity check has

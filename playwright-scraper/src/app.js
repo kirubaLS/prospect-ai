@@ -12,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const logger = require('./logger');
-const { stampRow, runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, applyProfileFacts, disqualified, personKey, sortRowsByActivity } = require('./jobs');
+const { stampRow, pickOrder, runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, applyProfileFacts, disqualified, personKey, sortRowsByActivity } = require('./jobs');
 const llm = require('./llm');
 const { providersFromEnv } = require('./websearch');
 const { sourceFromEnv } = require('./sources');
@@ -27,6 +27,9 @@ const COST_RATES = costs.ratesFromEnv();
 // Also accept people whose title is not listed but reads as the same function
 // and seniority as a priority group (ROLE_MATCHING=0 keeps to listed titles only).
 const ROLE_MATCHING = process.env.ROLE_MATCHING !== '0';
+// How people are chosen for a company: 'coverage' keeps one of each buying role
+// first (best score first); PICKER=priority keeps them in priority-list order.
+const PICKER = process.env.PICKER === 'priority' ? 'priority' : 'coverage';
 // Web research for companies the people source leaves short: at most this many
 // search queries per company (0 turns it off).
 const RESEARCH_MAX_SEARCHES = Math.max(0, parseInt(process.env.RESEARCH_MAX_SEARCHES ?? '3', 10) || 0);
@@ -302,13 +305,16 @@ function dropRows(job, rows, why) {
 function judgeCompany(job, key) {
   const target = job.params.finalTarget;
   const rows = foundRows(job, key);
-  const good = rows.filter(isGood).sort((x, y) => labelRank(x) - labelRank(y) || job.rows.indexOf(x) - job.rows.indexOf(y));
+  // Which good people to keep: one of each buying role first, best score first;
+  // without the picker, HIGH before MEDIUM in the order found.
+  const inOrder = rows.filter(isGood).sort((x, y) => job.rows.indexOf(x) - job.rows.indexOf(y));
+  const good = job.params.picker === 'coverage' ? pickOrder(inOrder, { annotate: true }) : inOrder.sort((x, y) => labelRank(x) - labelRank(y) || job.rows.indexOf(x) - job.rows.indexOf(y));
   const comp = job.auto.companies[key] || (job.auto.companies[key] = { company: rows[0] ? rows[0].company : key, rounds: 0, good: 0 });
   comp.good = good.length;
   for (const r of rows) { delete r.needsRound; delete r.autoNote; }
   if (good.length >= target) {
     const keep = new Set(good.slice(0, target));
-    dropRows(job, rows.filter((r) => !keep.has(r)), 'not among the top HIGH/MEDIUM');
+    dropRows(job, rows.filter((r) => !keep.has(r)), job.params.picker === 'coverage' ? 'not among the people chosen to cover the buying roles' : 'not among the top HIGH/MEDIUM');
     for (const r of foundRows(job, key)) if (disqualified(r)) dropRows(job, [r], disqualified(r));
     comp.state = 'filled';
     for (const r of foundRows(job, key)) r.autoNote = `${target}/${target} HIGH/MEDIUM after round ${comp.rounds}`;
@@ -439,7 +445,7 @@ function startJob({ owner, fileBuffer, filename, project = null, geography, icp,
     paramsText: { geography, icp },
     pools: {}, // company key -> Apollo matches not yet looked at (auto mode)
     expansions: {}, // company key -> [{ priority, added: [...designations] }]
-    params: { llm: LLM, locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), searchProviders: SEARCH_PROVIDERS.map((p) => ({ ...p })), roleMatching: ROLE_MATCHING, research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
+    params: { llm: LLM, locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), searchProviders: SEARCH_PROVIDERS.map((p) => ({ ...p })), roleMatching: ROLE_MATCHING, picker: PICKER, research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
     status: 'queued',
     queuedAt: new Date().toISOString(),
     startedAt: null,

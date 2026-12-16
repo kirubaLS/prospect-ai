@@ -91,9 +91,9 @@ const sources = require('../src/sources');
   const wide = await jobs.runJob({ source: db, fileBuffer: csv, filename: 'c.csv', params: { ...params, roleMatching: true } });
   assert.deepStrictEqual(wide.rows.map((r) => [r.name, r.match, !!r.roleMatch]), [['Asha Rao', 'Priority 1', true], ['Chitra M', 'Priority 2', false]], 'role fit for Priority 1 ranks before a listed Priority 2; other functions and deputies never appear');
   const out = jobs.toCsv(wide.rows);
-  assert.match(out.split('\r\n')[0], /Designation,ICP Fit,Fit Reason,Designation Source/);
-  assert.match(out, /GM - Information Technology,85,/);
-  assert.match(out, /Purchase Manager,100,/);
+  assert.match(out.split('\r\n')[0], /Designation,Buying Role,ICP Fit,Fit Reason,Designation Source/);
+  assert.match(out, /GM - Information Technology,IT decision-maker,85,/);
+  assert.match(out, /Purchase Manager,Procurement manager,100,/);
   // the LinkedIn re-check accepts a role-consistent title and still rejects another function
   const asha = { ...wide.rows[0] };
   assert.strictEqual(jobs.verifyTitle(asha, 'Head - IT & Systems', 'LinkedIn profile'), true);

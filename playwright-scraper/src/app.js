@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const logger = require('./logger');
 const { stampRow, pickOrder, runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, applyProfileFacts, disqualified, personKey, sortRowsByActivity } = require('./jobs');
 const llm = require('./llm');
+const brief = require('./brief');
 const { providersFromEnv } = require('./websearch');
 const { sourceFromEnv } = require('./sources');
 const costs = require('./costs');
@@ -552,6 +553,14 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (url.pathname === '/presets') return send(200, { apolloKeySet: !!PEOPLE_SOURCE, searchProviders: SEARCH_PROVIDERS.map((p) => p.name), apify: APIFY.configured, llm: LLM.configured ? LLM.model : null, presets: presets() });
+
+    // Plain-language brief -> structured ICP, shown back before anything runs.
+    if (url.pathname === '/brief' && req.method === 'POST') {
+      let text = '';
+      try { text = String(JSON.parse((await readBody(req)).toString('utf8') || '{}').text || ''); } catch { return send(400, { error: 'send the description as JSON: {"text": "..."}' }); }
+      if (!text.trim()) return send(400, { error: 'describe your customer first' });
+      return send(200, await brief.understand(text, { llm: LLM.configured ? LLM : null }));
+    }
 
     const owner = ownerOf(req, url);
     if (url.pathname === '/jobs' && req.method === 'GET') {

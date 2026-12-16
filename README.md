@@ -124,6 +124,23 @@ order, a role fit for Priority 1 ahead of a listed Priority 2. "ICP Fit"
 and "Fit Reason" in the export say how each person was judged, in words.
 `ROLE_MATCHING=0` on the server keeps to listed designations only.
 
+**Describe your customer in your own words.** The "Describe your customer"
+box at the top of a new run takes a plain description ("We sell fleet
+tracking to logistics companies in South India. Reach the operations and
+fleet heads, 3 people per company"). `playwright-scraper/src/brief.js`
+reads it into industries, region, the buying departments with the
+seniority written next to each, and people per company, then writes the
+priority groups of designations (decision-makers first, managers second).
+The screen shows back what was understood, marks every part it assumed,
+and asks about what is missing (which department buys, where, how
+senior); an answer is added to the description and it is read again.
+"Use this for the run" fills the region and designation fields of a
+custom run; nothing is searched before that. Reading is by rules, so it
+works without an AI key; with `GROQ_API_KEY` set the model fills only
+what the rules left empty, and a region or designation it offers is used
+only if the app's own readers understand it. Company size and "not
+wanted" words are shown but do not filter anything yet.
+
 **People are picked to cover the buying group.** Each person has a buying
 role: their job function and tier ("IT decision-maker" for Head / Director
 and above, "IT manager", "IT staff"), shown in the "Buying Role" column.

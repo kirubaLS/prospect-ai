@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { icpGroups, typedToCsv } from '../lib/icp.js';
 import { useToast } from '../components/ui.jsx';
+import { api } from '../lib/api.js';
 
 const GEO = ['South India', 'North India', 'India', 'US', 'UK', 'UAE', 'GCC', 'APAC', 'Europe'];
 
@@ -33,6 +34,65 @@ const read = (k) => { try { return localStorage.getItem(k); } catch { return nul
 const write = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 const del = (k) => { try { localStorage.removeItem(k); } catch {} };
 
+// "Describe your customer": the description is read on the server into
+// designations, region and count; what was understood is shown back, with
+// questions for what is missing. An answer is added to the description and
+// it is read again. Nothing is searched until the user presses Find prospects.
+function BriefCard({ onUse }) {
+  const toast = useToast();
+  const [text, setText] = useState(() => read('form.brief') || '');
+  const [p, setP] = useState(null);
+  const [busy, setBusy] = useState(false);
+  async function understand(t = text) {
+    if (!t.trim()) return;
+    setBusy(true);
+    try { setP(await api.brief(t)); write('form.brief', t); } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
+  }
+  function answer(add) { const t = text.trim().replace(/[.\s]*$/, '.') + ' ' + add; setText(t); understand(t); }
+  return (
+    <div className="card" style={{ gridColumn: '1 / -1' }}>
+      <div className="head"><h2>Describe your customer</h2><span className="hint" style={{ margin: 0 }}>in your own words</span></div>
+      <div className="body">
+        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder={'Example: We sell fleet tracking to logistics companies in South India. Reach the operations and fleet heads, 3 people per company.'} style={{ minHeight: 84, fontSize: 14 }} />
+        <div className="row" style={{ marginTop: 8 }}>
+          <button className="btn" disabled={busy || !text.trim()} onClick={() => understand()}>{busy ? <><i className="spin" /> Reading…</> : 'Understand'}</button>
+          <span className="hint">Say what you sell, which companies, which people and where. Or skip this and choose a project below.</span>
+        </div>
+        {p && (
+          <div className="panel">
+            <div className="panel-h">What I understood <span className="hint" style={{ margin: 0 }}>{p.by === 'rules' ? 'read by rules' : `read by rules, AI filled: ${p.aiFilled.join(', ')}`}</span></div>
+            {p.understood.map((u) => (
+              <div key={u.label} style={{ marginTop: 6, fontSize: 13.5 }}>
+                <b>{u.label}:</b> {u.value} {u.assumed && <span className="chip" style={{ borderColor: 'var(--warn, #b7791f)', color: 'var(--warn, #b7791f)' }}>assumed</span>}
+                {u.note && <span className="hint" style={{ marginLeft: 4 }}>({u.note})</span>}
+              </div>
+            ))}
+            {p.groups.map((g) => (
+              <div className="pgroup" key={g.priority}>
+                <span className="pn">P{g.priority}</span><b style={{ fontSize: 12.5, marginRight: 6 }}>{g.label}</b>
+                {g.titles.slice(0, 10).map((t) => <span className="chip" key={t}>{t}</span>)}
+                {g.titles.length > 10 && <span className="hint">+{g.titles.length - 10} more</span>}
+              </div>
+            ))}
+            {p.questions.map((q) => (
+              <div key={q.id} style={{ marginTop: 12 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>{q.question}</div>
+                <div className="hint">{q.why}</div>
+                <div>{q.options.map((o) => <span key={o.label} className="chip btn-chip" onClick={() => answer(o.add)}>{o.label}</span>)}</div>
+              </div>
+            ))}
+            <div className="row" style={{ marginTop: 12 }}>
+              <button className="btn" disabled={!p.ready} onClick={() => onUse(p)}>Use this for the run</button>
+              <span className="hint">{p.ready ? (p.questions.length ? 'You can use it as it is; the parts marked "assumed" stay as shown.' : 'You can still edit the designations under Advanced.') : 'Answer the question above first.'}</span>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
 export default function Composer({ presets, serverInfo, onStarted, startJob, running }) {
   const toast = useToast();
   const [slug, setSlug] = useState(() => read('form.presetSlug') || '');
@@ -55,6 +115,12 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
   }
   useEffect(() => { if (preset) { const snap = JSON.stringify([preset.geography, preset.icp, preset.peoplePerCompany]); const old = read('form.presetSnapshot'); const changed = old && old !== snap; if (changed) { for (const f of FIELDS) del(key(preset.slug, f)); toast(`${preset.name} was updated on the server - settings refreshed.`); } write('form.presetSnapshot', snap); load(preset, !!changed); } }, [slug, presets.length]); // eslint-disable-line
   function pick(s) { setSlug(s); write('form.presetSlug', s); }
+  // A described customer becomes a custom run: no project, fields as understood.
+  function useBrief(p) {
+    pick('');
+    setForm((o) => ({ ...o, geography: p.geography, icp: p.icp, count: String(p.peoplePerCompany || o.count || 4), label: '' }));
+    toast('Designations and region filled in. Add the companies and press Find prospects.', 'ok');
+  }
   function set(f, v) { setForm((o) => ({ ...o, [f]: v })); if (preset && FIELDS.includes(f)) write(key(preset.slug, f), v); }
   const edited = preset && (form.geography !== (preset.geography || '') || form.icp !== (preset.icp || '') || String(form.count) !== String(preset.peoplePerCompany || 4));
 
@@ -85,6 +151,7 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
 
   return (
     <section className="composer">
+      <BriefCard onUse={useBrief} />
       <div className="card">
         <div className="head"><h2>Client project</h2>{preset && <button className="btn ghost sm" onClick={() => { for (const f of FIELDS) del(key(preset.slug, f)); load(preset, true); }}>Reset to defaults</button>}</div>
         <div className="body">
@@ -139,7 +206,7 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
           </details>
           <div className="row" style={{ marginTop: 14 }}>
             <button className="btn lg" disabled={!canRun} onClick={run}>{starting ? <><i className="spin" /> Starting…</> : '▶ Find prospects'}</button>
-            {!preset && !form.icp.trim() && <span className="hint">Choose a project first.</span>}
+            {!preset && !form.icp.trim() && <span className="hint">Describe your customer or choose a project first.</span>}
           </div>
           <label className="check"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /><span>Automatic: check LinkedIn activity and keep only the active people <small>({pool} checked → {keep} kept, up to 2 rounds)</small></span></label>
         </div>

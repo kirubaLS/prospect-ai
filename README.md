@@ -61,6 +61,16 @@ every company, for every project:
    company whose reserve runs out says so; **Next round** appears only when
    a company is still short with people left in reserve.
 
+**People who have left are flagged.** When the activity check fetches a
+profile, its current position is compared with the company (display name,
+the name the people source uses, the website's domain label, and the name's
+acronym). A current position at another employer marks the row LEFT COMPANY
+with the new employer in the Note; the automation never keeps such a row,
+and the new job title is not written as the designation. A profile that
+names no employer is left as is. "Employer Check" in the export says what
+was found, and "Verified On" carries the date the designation was last seen
+on LinkedIn (web-search result or profile).
+
 **Designations are never invented.** The Designation column carries what
 LinkedIn shows: the web-search result title when the profile is found,
 replaced by the profile's current position once the activity check has

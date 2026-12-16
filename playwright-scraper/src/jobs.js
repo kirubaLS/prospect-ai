@@ -254,9 +254,42 @@ function verifyTitle(p, seen, source) {
   }
   p.title = t;
   p.titleSource = source;
+  p.checkedAt = new Date().toISOString().slice(0, 10); // the day this designation was seen on LinkedIn
   delete p.rejected;
   return true;
 }
+
+// Writes what one profile check found onto the row: the activity label, the
+// date checked, whether the person is still at the company, and the
+// designation the profile shows. Used by every path that checks a profile.
+function applyProfileFacts(row, a) {
+  if (!a) return;
+  row.activity = a.label; row.activityReason = a.reason; row.activityProof = a.proof; row.activityDate = a.lastActivity; row.connections = a.connections ?? ''; row.followers = a.followers ?? ''; row.activityCounts = a.counts;
+  const addNote = (t) => { if (!String(row.note || '').includes(t)) row.note = [row.note, t].filter(Boolean).join('; '); };
+  if (a.checkedAt) row.checkedAt = a.checkedAt;
+  delete row.leftCompany;
+  // The profile's current position is at another employer: the person has
+  // moved. Flagged, never kept by the automation, and their new title is not
+  // written as the designation.
+  if (a.employer === 'moved') {
+    row.leftCompany = `LinkedIn profile shows the current employer as "${a.currentCompany}"${a.movedTitle ? ` (${a.movedTitle})` : ''}, not ${row.company}`;
+    row.employerCheck = `Left - now at ${a.currentCompany}`;
+    addNote(`LEFT COMPANY: ${row.leftCompany}`);
+    return;
+  }
+  row.employerCheck = a.employer === 'match' ? 'Current employer confirmed on LinkedIn profile' : row.employerCheck || '';
+  // The profile actor saw the person's current position: that is the
+  // designation written out. Outside the ICP -> flagged, never kept by the
+  // automation (a human sees why on the row).
+  if (a.currentTitle) {
+    const before = row.title;
+    if (verifyTitle(row, a.currentTitle, 'LinkedIn profile')) { delete row.icpMismatch; row.checkedAt = a.checkedAt || row.checkedAt; if (before !== row.title) addNote(`designation from the LinkedIn profile (was "${before}")`); }
+    else { row.icpMismatch = row.rejected; delete row.rejected; addNote(`NOT ICP: ${row.icpMismatch}`); }
+  }
+}
+
+// Why a row can never count toward a company's target, or '' when it can.
+const disqualified = (r) => r.leftCompany || r.icpMismatch || '';
 
 // The fields a kept person must have before they are shown: a personal
 // LinkedIn URL and a complete (unmasked) name. See fields.js for the tests.
@@ -529,7 +562,7 @@ function sortRowsByActivity(rows) {
 // the profile (no data API has it). Company Status / Note explain rows
 // with nothing found. Nothing else, and never emails or phone numbers.
 const OUTPUT_COLUMNS = [
-  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Designation Source', 'titleSource'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
+  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
   ['LinkedIn URL', 'profileUrl'], ['Activity', 'activity'], ['Activity Proof', 'activityProof'], ['Activity Note', 'activityReason'], ['Last Activity', 'activityDate'], ['Connections', 'connections'], ['Followers', 'followers'],
   ['Note', 'note'], ['Company Website', 'companyWebsite'], ['Company LinkedIn URL', 'companyUrl']
 ];
@@ -575,4 +608,4 @@ function exportRows(rows, format) {
   return { buffer: Buffer.from(toCsv(rows), 'utf8'), contentType: 'text/csv; charset=utf-8', extension: 'csv' };
 }
 
-module.exports = { runJob, searchCandidates, resolvePeople, verifyTitle, personKey, companyRow, sortRowsByActivity, toTsv, titleMatches, excludedTitle, toCsv, toXlsx, exportRows, industryMatches, parseGeography, parseIcp, expandKeywords, findPeople, GEO_ALIASES, OUTPUT_COLUMNS };
+module.exports = { runJob, searchCandidates, resolvePeople, verifyTitle, applyProfileFacts, disqualified, personKey, companyRow, sortRowsByActivity, toTsv, titleMatches, excludedTitle, toCsv, toXlsx, exportRows, industryMatches, parseGeography, parseIcp, expandKeywords, findPeople, GEO_ALIASES, OUTPUT_COLUMNS };

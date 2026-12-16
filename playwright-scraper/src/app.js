@@ -12,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const logger = require('./logger');
-const { runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, verifyTitle, personKey, sortRowsByActivity } = require('./jobs');
+const { runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, applyProfileFacts, disqualified, personKey, sortRowsByActivity } = require('./jobs');
 const llm = require('./llm');
 const { providersFromEnv } = require('./websearch');
 const { sourceFromEnv } = require('./sources');
@@ -135,15 +135,7 @@ const sameCompanyAs = (row) => (r) => r.company === row.company && r.companyWebs
 
 function applyActivityResult(job, row, a) {
   if (!a) return;
-  row.activity = a.label; row.activityReason = a.reason; row.activityProof = a.proof; row.activityDate = a.lastActivity; row.connections = a.connections ?? ''; row.followers = a.followers ?? ''; row.activityCounts = a.counts;
-  // The profile actor saw the person's current position: that is the
-  // designation written out. Outside the ICP -> flagged, never kept by the
-  // automation (a human sees why on the row).
-  if (a.currentTitle) {
-    const before = row.title;
-    if (verifyTitle(row, a.currentTitle, 'LinkedIn profile')) { delete row.icpMismatch; if (before !== row.title) row.note = [row.note, `designation from the LinkedIn profile (was "${before}")`].filter(Boolean).join('; '); }
-    else { row.icpMismatch = row.rejected; delete row.rejected; row.note = [row.note, `NOT ICP: ${row.icpMismatch}`].filter(Boolean).join('; '); }
-  }
+  applyProfileFacts(row, a);
   const prog = (job.activity && job.activity.progress) || null;
   if (prog && a.label) { prog.total = (prog.total || 0) + 1; prog.done = (prog.done || 0) + 1; const k = String(a.label).toLowerCase(); if (k in prog) prog[k]++; }
 }
@@ -217,7 +209,7 @@ async function removeAndReplace(job, idx, { replace = true, awaitActivity = fals
 // LOW (then Unknown) people are swapped for new matches, each labelled on
 // arrival, until the target is met, Apollo runs out, or the attempt cap hits.
 const AUTOFILL_MAX_SWAPS = 6;
-const isGood = (r) => !r.icpMismatch && ['high', 'medium'].includes(String(r.activity || '').toLowerCase());
+const isGood = (r) => !disqualified(r) && ['high', 'medium'].includes(String(r.activity || '').toLowerCase());
 async function autoFill(job) {
   const want = job.params.peoplePerCompany;
   const stats = { companies: 0, swapped: 0, filled: 0, exhausted: 0 };
@@ -308,7 +300,7 @@ function judgeCompany(job, key) {
   if (good.length >= target) {
     const keep = new Set(good.slice(0, target));
     dropRows(job, rows.filter((r) => !keep.has(r)), 'not among the top HIGH/MEDIUM');
-    for (const r of foundRows(job, key)) if (r.icpMismatch) dropRows(job, [r], r.icpMismatch);
+    for (const r of foundRows(job, key)) if (disqualified(r)) dropRows(job, [r], disqualified(r));
     comp.state = 'filled';
     for (const r of foundRows(job, key)) r.autoNote = `${target}/${target} HIGH/MEDIUM after round ${comp.rounds}`;
   } else {
@@ -661,11 +653,7 @@ const server = http.createServer(async (req, res) => {
         const merge = (st) => ({ ...base, ...st, total: base.total, done: base.done + (st.done || 0), high: base.high + (st.high || 0), medium: base.medium + (st.medium || 0), low: base.low + (st.low || 0), unknown: base.unknown + (st.unknown || 0) });
         activity.runActivityCheck(APIFY, people, { onProgress: (st) => { job.activity.progress = merge(st); }, shouldStop: () => job.activity.stopRequested, scheme: job.params.activityScheme, maxItems: job.params.activityMaxItems })
           .then(async ({ results, state }) => {
-            people.forEach((r, i) => {
-              const a = results[i];
-              if (!a) return;
-              r.activity = a.label; r.activityReason = a.reason; r.activityProof = a.proof; r.activityDate = a.lastActivity; r.connections = a.connections ?? ''; r.followers = a.followers ?? ''; r.activityCounts = a.counts;
-            });
+            people.forEach((r, i) => applyProfileFacts(r, results[i]));
             job.activity.progress = merge(state);
             if (job.params.activityAutoFill && !job.activity.stopRequested) {
               job.activity.status = 'filling';

@@ -210,3 +210,50 @@ r = a.classify({ activities: [], connections: null, now, profileUrl: pu }); asse
   assert.strictEqual(yr.results[0].label, 'Unknown'); assert.strictEqual(yr.results[0].connections, 2500); assert.strictEqual(yr.state.unknown, 1); assert.strictEqual(yr.state.scheme, 'yard');
   console.log('PASS: linkedin activity labels');
 })().catch((e) => { console.error('FAIL:', e.stack || e.message); process.exit(1); });
+
+// ---- still at the company? (current employer check) ----
+(() => {
+  const pos = a.currentPositionOf;
+  assert.deepStrictEqual(pos({ experience: [{ title: 'CFO', company: 'Kosmoderma Healthcare Pvt Ltd', is_current: true }] }, 'Kosmoderma Healthcare'), { title: 'CFO', company: 'Kosmoderma Healthcare Pvt Ltd', employer: 'match' });
+  assert.deepStrictEqual(pos({ experience: [{ title: 'CFO', company: 'Somewhere Else', is_current: true }, { title: 'Finance Head', company: 'Kosmoderma' }] }, 'Kosmoderma Healthcare'), { title: 'CFO', company: 'Somewhere Else', employer: 'moved' }, 'current job elsewhere, old job here: moved');
+  assert.strictEqual(pos({ experience: [{ title: 'Board Member', company: 'Other Org', is_current: true }, { title: 'CFO', company: 'Kosmoderma', is_current: true }] }, 'Kosmoderma').employer, 'match', 'a second current role elsewhere is not a move');
+  assert.strictEqual(pos({ experience: [{ title: 'CFO', company: { name: 'Elsewhere Ltd' } }] }, 'Kosmoderma').employer, 'moved', 'company given as an object');
+  assert.strictEqual(pos({ experience: [{ title: 'CFO' }] }, 'Kosmoderma').employer, 'unknown', 'no employer on the profile: not a move');
+  assert.strictEqual(pos({ experience: [{ title: 'CIO', company: 'TCS' }] }, 'Tata Consultancy Services').employer, 'match', 'acronym of the company name');
+  assert.strictEqual(pos({ experience: [{ title: 'CIO', company: 'Acme Robotics' }] }, ['Acme Industries Group', 'acme']).employer, 'match', 'any alias may match');
+  assert.strictEqual(pos({ basic_info: { current_title: 'IT Head', current_company: { name: 'New Place' } } }, 'Kosmoderma').employer, 'moved');
+  assert.strictEqual(a.currentTitleOf({ basic_info: { current_title: 'IT Head', current_company: { name: 'New Place' } } }, 'Kosmoderma'), '', 'a mover\'s new title is never the designation');
+  assert.strictEqual(pos(null, 'Kosmoderma').employer, 'unknown');
+
+  // row effects
+  const jobs = require('../src/jobs');
+  const base = () => ({ name: 'Priya Nathan', company: 'Kosmoderma', title: 'IT Head', apolloTitle: 'IT Head', searchTitles: ['IT Head', 'CIO'], note: '' });
+  const moved = base();
+  jobs.applyProfileFacts(moved, { label: 'HIGH', reason: 'r', proof: 'p', lastActivity: '2026-12-01', counts: {}, employer: 'moved', currentCompany: 'New Place', movedTitle: 'CIO', currentTitle: '', checkedAt: '2026-12-16' });
+  assert.match(moved.leftCompany, /current employer as "New Place" \(CIO\), not Kosmoderma/);
+  assert.strictEqual(moved.title, 'IT Head', 'the new job title is not written over the designation');
+  assert.strictEqual(moved.employerCheck, 'Left - now at New Place');
+  assert.strictEqual(moved.checkedAt, '2026-12-16');
+  assert.match(moved.note, /LEFT COMPANY/);
+  assert.ok(jobs.disqualified(moved), 'a HIGH-activity mover still cannot count');
+  jobs.applyProfileFacts(moved, { label: 'HIGH', counts: {}, employer: 'moved', currentCompany: 'New Place', movedTitle: 'CIO', checkedAt: '2026-12-17' });
+  assert.strictEqual(moved.note.match(/LEFT COMPANY/g).length, 1, 'a recheck does not repeat the note');
+  // a later check that finds them back at the company clears the flag
+  jobs.applyProfileFacts(moved, { label: 'HIGH', counts: {}, employer: 'match', currentCompany: 'Kosmoderma', currentTitle: 'CIO', checkedAt: '2026-12-18' });
+  assert.strictEqual(moved.leftCompany, undefined);
+  assert.strictEqual(moved.title, 'CIO');
+  assert.strictEqual(moved.titleSource, 'LinkedIn profile');
+  assert.strictEqual(moved.checkedAt, '2026-12-18');
+  assert.strictEqual(moved.employerCheck, 'Current employer confirmed on LinkedIn profile');
+  assert.strictEqual(jobs.disqualified(moved), '');
+  // outside the ICP on the profile: flagged as before
+  const off = base();
+  jobs.applyProfileFacts(off, { label: 'LOW', counts: {}, employer: 'match', currentTitle: 'Sales Executive', checkedAt: '2026-12-16' });
+  assert.match(off.icpMismatch, /Sales Executive/);
+  assert.ok(jobs.disqualified(off));
+  // export carries the check date and the employer check
+  const csv = jobs.toCsv([moved]);
+  assert.match(csv.split('\r\n')[0], /Designation Source,Verified On,Employer Check,/);
+  assert.match(csv, /2026-12-18,Current employer confirmed on LinkedIn profile/);
+  console.log('PASS: current employer check and check dates');
+})();

@@ -96,6 +96,18 @@ prices are estimates in `playwright-scraper/src/costs.js`; set `COST_RATES`
 `{"webSearch":{"serper":0.0003},"enrichCredit":0.02,"actorRun":0.004}`.
 Cost is shown on the page only and is never written to the export.
 
+**Web research fills what the people source leaves short.** When a company
+has fewer candidates than the run needs, the app searches the web for people
+with the searched designations at that company, at most
+`RESEARCH_MAX_SEARCHES` queries per company (default 3; 0 turns it off). A
+person is kept only when the search result itself shows a personal LinkedIn
+profile, a designation that is one of those searched, and the company in the
+result's own title line; a location shown outside the chosen geography drops
+the person. People the source already listed are not added twice. Such rows
+say "found by web research" in the Note, start as Likely, and the "Evidence"
+column quotes the result, its URL, the provider and the date. A company the
+source fills completely costs no research queries.
+
 **Designations are never invented.** The Designation column carries what
 LinkedIn shows: the web-search result title when the profile is found,
 replaced by the profile's current position once the activity check has

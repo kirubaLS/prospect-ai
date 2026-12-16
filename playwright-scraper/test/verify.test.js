@@ -43,7 +43,7 @@ const websearch = require('../src/websearch');
   assert.strictEqual(state(row), 'Rejected');
   assert.strictEqual(ledger.actorRuns, 3, 'a recheck is more spend');
   const csv = jobs.toCsv([row]);
-  assert.match(csv.split('\r\n')[0], /Employer Check,Verification,Verification Note,/);
+  assert.match(csv.split('\r\n')[0], /Employer Check,Verification,Verification Note,Evidence,/);
   assert.match(csv, /,Rejected,"?left the company:/);
   assert.ok(!/usage|cost/i.test(csv.split('\r\n')[0]), 'cost is internal, never exported');
   console.log('PASS: states follow the checks');

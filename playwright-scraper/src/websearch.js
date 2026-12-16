@@ -166,7 +166,7 @@ function scoreResult(r, person) {
   // another company, or someone who has since moved, is not this person.
   if (companyHit === 0) return null;
   score += companyHit * 3 + titleHit * 2;
-  return { score, fullName: parsed.name.trim(), profileUrl: r.url.split('?')[0], location: parseLocation(r.snippet), titleSeen: parsed.title, companySeen: parsed.company, titleHit, companyHit };
+  return { score, fullName: parsed.name.trim(), profileUrl: r.url.split('?')[0], location: parseLocation(r.snippet), titleSeen: parsed.title, companySeen: parsed.company, titleHit, companyHit, quote: stripHtml(r.title).trim() };
 }
 
 // Three queries, strict to loose; the search stops at the first one that

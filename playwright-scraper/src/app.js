@@ -25,6 +25,9 @@ const PORT = parseInt(process.env.PORT || '3000', 10);
 const PEOPLE_SOURCE = sourceFromEnv();
 // USD per unit of usage (COST_RATES overrides the estimates in costs.js).
 const COST_RATES = costs.ratesFromEnv();
+// Web research for companies the people source leaves short: at most this many
+// search queries per company (0 turns it off).
+const RESEARCH_MAX_SEARCHES = Math.max(0, parseInt(process.env.RESEARCH_MAX_SEARCHES ?? '3', 10) || 0);
 const PROJECTS_DIR = process.env.PROJECTS_DIR || path.resolve(__dirname, '..', '..', 'projects');
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_JOBS_KEPT = 20;
@@ -434,7 +437,7 @@ function startJob({ owner, fileBuffer, filename, project = null, geography, icp,
     paramsText: { geography, icp },
     pools: {}, // company key -> Apollo matches not yet looked at (auto mode)
     expansions: {}, // company key -> [{ priority, added: [...designations] }]
-    params: { llm: LLM, locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), searchProviders: SEARCH_PROVIDERS.map((p) => ({ ...p })) },
+    params: { llm: LLM, locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), searchProviders: SEARCH_PROVIDERS.map((p) => ({ ...p })), research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
     status: 'queued',
     queuedAt: new Date().toISOString(),
     startedAt: null,

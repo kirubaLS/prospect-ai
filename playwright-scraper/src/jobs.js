@@ -8,6 +8,7 @@ const sources = require('./sources');
 const fields = require('./fields');
 const verify = require('./verify');
 const costs = require('./costs');
+const research = require('./research');
 const websearch = require('./websearch');
 const llm = require('./llm');
 const { nameFromLinkedInUrl, parseCompaniesFile } = require('./files');
@@ -235,7 +236,53 @@ async function searchCandidates(src, org, params, opts = {}) {
       }
     }
   }
-  return { pool: out, expansions };
+  // ---- Capped web research for the shortfall ----
+  // When the people source leaves the company short, look for more people
+  // on the web. Only results that themselves show the profile, the
+  // designation and the employer are kept (see research.js).
+  const providers = params.searchProviders || [];
+  const want = Number.isFinite(limit) ? limit : (params.candidatePool || params.peoplePerCompany || 0);
+  let researched = null;
+  if (params.research && providers.length && out.length < want) {
+    const groups = params.priorities && params.priorities.length
+      ? params.priorities.map((g, i) => ({ label: `Priority ${i + 1}`, priority: i + 1, titles: expanded[i + 1] || g }))
+      : [{ label: 'ICP titles', titles: expandKeywords(params.icpKeywords || []) }].filter((g) => g.titles.length);
+    const first = (s) => String(s || '').trim().split(/\s+/)[0].toLowerCase();
+    // Already a candidate: same profile, or same first name with a surname that fits the source's mask.
+    const isKnown = (p) => seen.has(p.profileUrl) || out.some((o) => {
+      if (first(o.firstName || o.name) !== first(p.name)) return false;
+      if (!o.nameMasked) return o.name.toLowerCase() === p.name.toLowerCase();
+      const re = websearch.maskedToRegex(o.lastMasked);
+      return !re || re.test(p.name.trim().split(/\s+/).pop().toLowerCase());
+    });
+    try {
+      researched = await research.findPeople(org, groups, {
+        providers, limit: want - out.length, maxSearches: params.researchMaxSearches || 3, locations: params.locations,
+        matches: (title, titles) => titleMatches(title, titles) && !excludedTitle(title, titles),
+        isKnown, counter: opts.ledger, fetchImpl: opts.fetchImpl
+      });
+    } catch (err) {
+      logger.warn(`    web research failed for ${org.name}: ${err.message}`);
+    }
+    if (researched) {
+      if (researched.exhausted) params.searchExhausted = true;
+      if (opts.ledger) opts.ledger.researchSearches = (opts.ledger.researchSearches || 0) + researched.searches;
+      logger.info(`    web research: ${researched.people.length} found in ${researched.searches} search${researched.searches === 1 ? '' : 'es'} (short by ${want - out.length})`);
+      for (const p of researched.people) {
+        seen.add(p.profileUrl);
+        out.push({
+          apolloId: '', apolloOrgName: '', firstName: p.firstName, lastMasked: '', nameMasked: false, name: p.name,
+          title: p.title, apolloTitle: '', titleSource: 'LinkedIn (web search)', checkedAt: p.evidence[0].date,
+          employerCheck: 'Employer shown on LinkedIn search result', seniority: '', seniorityKey: '', function: '',
+          profileUrl: p.profileUrl, location: p.location, company: org.name, match: p.group, tier: p.group, searchTitles: p.searchTitles,
+          resolvedBy: p.provider, foundBy: 'web research', evidence: p.evidence,
+          fieldSources: { profileUrl: p.provider, name: p.provider },
+          note: p.location ? 'found by web research' : 'found by web research; location not shown in the search result'
+        });
+      }
+    }
+  }
+  return { pool: out, expansions, researched: researched ? { found: researched.people.length, searches: researched.searches } : null };
 }
 
 // ---- Resolution (LinkedIn URL / full name) for a batch of people ----
@@ -335,6 +382,7 @@ function webSearchStep(org, params, opts) {
             found++;
             // scoreResult only accepts a result that shows the employer
             if (!p.employerCheck) p.employerCheck = 'Employer shown on LinkedIn search result';
+            p.evidence = [...(p.evidence || []), { claims: ['identity', 'employer', ...(hit.titleSeen ? ['designation'] : []), ...(hit.location ? ['location'] : [])], url: hit.profileUrl, quote: hit.quote || '', query: hit.query, provider: hit.provider, date: new Date().toISOString().slice(0, 10) }];
             p.name = hit.fullName || p.name;
             p.nameMasked = false;
             p.profileUrl = hit.profileUrl;
@@ -570,7 +618,7 @@ function sortRowsByActivity(rows) {
 // the profile (no data API has it). Company Status / Note explain rows
 // with nothing found. Nothing else, and never emails or phone numbers.
 const OUTPUT_COLUMNS = [
-  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Verification', 'verification'], ['Verification Note', 'verificationNote'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
+  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Verification', 'verification'], ['Verification Note', 'verificationNote'], ['Evidence', 'evidenceText'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
   ['LinkedIn URL', 'profileUrl'], ['Activity', 'activity'], ['Activity Proof', 'activityProof'], ['Activity Note', 'activityReason'], ['Last Activity', 'activityDate'], ['Connections', 'connections'], ['Followers', 'followers'],
   ['Note', 'note'], ['Company Website', 'companyWebsite'], ['Company LinkedIn URL', 'companyUrl']
 ];
@@ -581,7 +629,11 @@ function csvEscape(v) {
 }
 
 // Verification state is derived from the row at write time, so an export is never stale.
-const stamped = (rows) => rows.map((r) => verify.stamp(r));
+// The Evidence cell quotes what a source showed, where and when.
+function evidenceText(r) {
+  return (r.evidence || []).map((e) => `"${e.quote}" - ${e.url} (${e.provider}, ${e.date}; shows ${e.claims.join(', ')})`).join(' | ');
+}
+const stamped = (rows) => rows.map((r) => { verify.stamp(r); r.evidenceText = evidenceText(r); return r; });
 
 function toCsv(rows) {
   rows = stamped(rows);

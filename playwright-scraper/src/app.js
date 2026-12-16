@@ -15,10 +15,12 @@ const logger = require('./logger');
 const { runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, verifyTitle, personKey, sortRowsByActivity } = require('./jobs');
 const llm = require('./llm');
 const { providersFromEnv } = require('./websearch');
+const { sourceFromEnv } = require('./sources');
 const activity = require('./activity');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
-const APOLLO_API_KEY = process.env.APOLLO_API_KEY || null;
+// The people-data source every job uses (PEOPLE_SOURCE, default apollo); null when its key is missing.
+const PEOPLE_SOURCE = sourceFromEnv();
 const PROJECTS_DIR = process.env.PROJECTS_DIR || path.resolve(__dirname, '..', '..', 'projects');
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_JOBS_KEPT = 20;
@@ -165,12 +167,12 @@ async function nextCandidates(job, key, org, n, exclude) {
       const batch = [];
       while (pool.length && batch.length < n - people.length) { const p = pool.shift(); if (!exclude.has(personKey(p))) batch.push(p); }
       if (!batch.length) break;
-      people.push(...await resolvePeople(APOLLO_API_KEY, org, batch, job.params, opts)); // rejected (non-ICP on LinkedIn) are not returned, so draw again
+      people.push(...await resolvePeople(PEOPLE_SOURCE, org, batch, job.params, opts)); // rejected (non-ICP on LinkedIn) are not returned, so draw again
     }
     logger.info(`Job ${job.id}: ${org.name}: ${people.length} taken from the reserve, ${pool.length} left`);
     return people;
   }
-  return findPeople(APOLLO_API_KEY, org, { ...job.params, peoplePerCompany: n }, opts);
+  return findPeople(PEOPLE_SOURCE, org, { ...job.params, peoplePerCompany: n }, opts);
 }
 
 // Remove job.rows[idx] (remembered so it never comes back) and, unless
@@ -407,7 +409,7 @@ function publicJob(j) {
 function startJob({ owner, fileBuffer, filename, project = null, geography, icp, peoplePerCompany, label, resolve, activityCheck = false, activityScheme = 'standard', activityMaxItems = null, activityAutoFill = false, auto = false, candidatePool = 7, autoRounds = 2 }) {
   if (!owner) throw new Error('missing owner token - reload the page');
   if (queue.length >= MAX_QUEUED) throw new Error(`the queue is full (${MAX_QUEUED} jobs waiting) - try again later`);
-  if (!APOLLO_API_KEY) throw new Error('APOLLO_API_KEY is not set on the server');
+  if (!PEOPLE_SOURCE) throw new Error('APOLLO_API_KEY is not set on the server');
   const finalTarget = Math.min(MAX_PEOPLE_PER_COMPANY, Math.max(1, parseInt(peoplePerCompany, 10) || 4));
   // Single-click automation searches a wider pool per company (7 by default),
   // labels them, and keeps `finalTarget` HIGH/MEDIUM people.
@@ -472,7 +474,7 @@ function pump() {
   runningId = id;
   logger.info(`Job ${id} "${job.label}" started${queue.length ? ` (${queue.length} waiting)` : ''}`);
   runJob({
-    apiKey: APOLLO_API_KEY,
+    source: PEOPLE_SOURCE,
     fileBuffer,
     filename: job.filename,
     params: job.params,
@@ -540,7 +542,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    if (url.pathname === '/presets') return send(200, { apolloKeySet: !!APOLLO_API_KEY, searchProviders: SEARCH_PROVIDERS.map((p) => p.name), apify: APIFY.configured, llm: LLM.configured ? LLM.model : null, presets: presets() });
+    if (url.pathname === '/presets') return send(200, { apolloKeySet: !!PEOPLE_SOURCE, searchProviders: SEARCH_PROVIDERS.map((p) => p.name), apify: APIFY.configured, llm: LLM.configured ? LLM.model : null, presets: presets() });
 
     const owner = ownerOf(req, url);
     if (url.pathname === '/jobs' && req.method === 'GET') {
@@ -735,7 +737,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   logger.info(`Frontend: ${HAS_DIST ? 'built app from ' + DIST : 'single-file page (web/dist not built)'}`);
   logger.info(`Prospecting app on :${PORT} (${presets().length} presets from ${PROJECTS_DIR}; web search: ${SEARCH_PROVIDERS.map((p) => p.name).join(', ') || 'none configured'}; Apify activity: ${APIFY.configured ? 'configured' : 'missing ' + APIFY.missing.join(', ')}; Groq designations: ${LLM.configured ? LLM.model : 'off (GROQ_API_KEY not set)'})`);
-  if (!APOLLO_API_KEY) logger.warn('APOLLO_API_KEY is not set - runs will fail until it is');
+  if (!PEOPLE_SOURCE) logger.warn('APOLLO_API_KEY is not set - runs will fail until it is');
 });
 
 async function shutdown(signal) {

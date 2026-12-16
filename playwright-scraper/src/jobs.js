@@ -4,7 +4,8 @@
 // company that produced nothing. No emails or phone numbers are ever kept.
 const XLSX = require('xlsx');
 const logger = require('./logger');
-const apollo = require('./apollo');
+const sources = require('./sources');
+const fields = require('./fields');
 const websearch = require('./websearch');
 const llm = require('./llm');
 const { nameFromLinkedInUrl, parseCompaniesFile } = require('./files');
@@ -172,11 +173,12 @@ function sanitize(p, org, tier, icpHit) {
 // `opts.exclude` (iterable of person keys, see personKey) skips people already
 // listed or removed, so a replacement search returns someone new.
 function personKey(p) { return p.apolloId || p.profileUrl || `${p.name}|${p.title}`; }
-// ---- Candidate pool (Apollo only, 0 credits) ----
+// ---- Candidate pool (people source search only, 0 credits) ----
 // Every person matching any priority group, priority 1 first, seniority
 // ranked inside a group. With a Groq key each group's designations are first
 // expanded for this company (opts.llm). Returns the pool and what was added.
-async function searchCandidates(apiKey, org, params, opts = {}) {
+async function searchCandidates(src, org, params, opts = {}) {
+  const source = sources.asSource(src);
   const seen = new Set(opts.exclude || []);
   const keyOf = personKey;
   const limit = opts.limit || Infinity; // stop once this many are collected (findPeople uses the target)
@@ -198,7 +200,7 @@ async function searchCandidates(apiKey, org, params, opts = {}) {
           group = ex.titles;
           expanded[i + 1] = group;
         } else if (expanded[i + 1]) group = expanded[i + 1];
-        const { people, total } = await apollo.searchPeople(apiKey, org, { titles: group, locations: params.locations, perPage, includeSimilar }, opts);
+        const { people, total } = await source.searchPeople(org, { titles: group, locations: params.locations, perPage, includeSimilar }, opts);
         logger.info(`    ${tier.label}${includeSimilar ? ' (similar)' : ''}: ${people.length} returned (${total} in Apollo)`);
         const fresh = people.filter((p) => p.name && !seen.has(keyOf(p)));
         const exact = fresh.filter((p) => titleMatches(p.title, group) && !excludedTitle(p.title, group)).sort((a, b) => (SENIORITY_RANK[a.seniority] ?? 9) - (SENIORITY_RANK[b.seniority] ?? 9));
@@ -217,7 +219,7 @@ async function searchCandidates(apiKey, org, params, opts = {}) {
       : [{ label: 'Decision makers · any title', seniorities: DECISION_MAKERS, titles: [], fallback: true }];
     for (const tier of tiers) {
       if (out.length >= limit) break;
-      const { people, total } = await apollo.searchPeople(apiKey, org, { seniorities: tier.seniorities, titles: tier.titles, locations: params.locations, perPage }, opts);
+      const { people, total } = await source.searchPeople(org, { seniorities: tier.seniorities, titles: tier.titles, locations: params.locations, perPage }, opts);
       logger.info(`    ${tier.label}: ${people.length} returned (${total} in Apollo)`);
       const ranked = people
         .filter((p) => p.name && !seen.has(keyOf(p)) && !excludedTitle(p.title, titles))
@@ -256,68 +258,93 @@ function verifyTitle(p, seen, source) {
   return true;
 }
 
-async function resolvePeople(apiKey, org, out, params, opts = {}) {
+// The fields a kept person must have before they are shown: a personal
+// LinkedIn URL and a complete (unmasked) name. See fields.js for the tests.
+const RESOLVE_FIELDS = ['profileUrl', 'name'];
+
+// Waterfall step: the people source's own enrichment (exact, costs credits).
+function enrichStep(source, opts) {
+  return {
+    name: source.name,
+    async run(people) {
+      const { people: full, requested, enriched } = await source.enrichPeople(people, opts);
+      logger.info(`    enrichment: ${enriched}/${requested} filled in`);
+      return full.map((p) => ({ ...p, seniority: SENIORITY_LABEL[p.seniority] || p.seniority || '', function: p.function || (p.departments || []).join(', '), resolvedBy: p.profileUrl && !p.nameMasked ? source.name : p.resolvedBy }));
+    }
+  };
+}
+
+// Waterfall step: web search (free), verified against the masked surname and
+// the employer. One person failing never fails the company.
+function webSearchStep(org, params, opts) {
+  return {
+    name: 'web search',
+    sourceOf: (p) => p.resolvedBy,
+    async run(people) {
+      const providers = params.searchProviders || [];
+      if (!providers.length) throw new Error('no web search provider configured - set SERPER_API_KEY, TAVILY_API_KEY, BRAVE_SEARCH_API_KEY or GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX on the server, or choose Apollo enrichment');
+      const need = people.filter((p) => fields.missing(p, RESOLVE_FIELDS).length);
+      let found = 0;
+      for (const p of need) {
+        try {
+          const hit = await websearch.findProfile(
+            { apolloId: p.apolloId, firstName: p.firstName, lastMasked: p.lastMasked, title: p.title, company: p.apolloOrgName || p.company || org.name },
+            providers,
+            { ...opts, gl: websearch.countryCode(params.locations), counter: opts.ledger }
+          );
+          if (hit) {
+            found++;
+            p.name = hit.fullName || p.name;
+            p.nameMasked = false;
+            p.profileUrl = hit.profileUrl;
+            if (hit.location && fields.check('location', hit.location).ok) p.location = hit.location;
+            p.resolvedBy = hit.provider;
+            if (!verifyTitle(p, hit.titleSeen, 'LinkedIn (web search)')) logger.warn(`    rejected ${p.name}: ${p.rejected}`);
+            else if (!hit.titleSeen) p.titleSource = 'Apollo (LinkedIn result showed no title)';
+          } else {
+            p.note = 'LinkedIn URL not found by web search';
+          }
+        } catch (err) {
+          if (err.quota) {
+            logger.warn(`    ${err.message}`);
+            p.note = 'web search quota exhausted - rerun later or use Apollo enrichment';
+            params.searchExhausted = true;
+            // keep going so the remaining people are still listed (masked)
+            for (const q of need) if (q !== p && fields.missing(q, RESOLVE_FIELDS).length && !q.note) q.note = p.note;
+            break;
+          }
+          // One person's search failing (network blip, odd response) must not
+          // fail the company: note it and carry on with the next person.
+          logger.warn(`    web search failed for ${p.name}: ${err.message}`);
+          p.note = `web search failed: ${err.message}`;
+        }
+      }
+      logger.info(`    web search: ${found}/${need.length} profiles resolved`);
+    }
+  };
+}
+
+async function resolvePeople(src, org, out, params, opts = {}) {
   // Only the people being kept are resolved, and only those whose preview
-  // lacked a LinkedIn URL or full name:
-  //   search  - web search API (Brave / Google), free, verified against the
-  //             obfuscated surname
-  //   apollo  - Apollo Bulk People Enrichment, 1 credit per person
-  //   none    - leave the preview as is
-  //   apollo+search - Apollo first (exact), web search only for anyone
-  //             Apollo left without a URL
+  // lacked a LinkedIn URL or full name. params.resolve picks the waterfall:
+  //   search         web search API, free, verified against the obfuscated surname
+  //   apollo         the people source's enrichment, 1 credit per person
+  //   apollo+search  enrichment first (exact), web search only for anyone
+  //                  it left without a URL
+  //   none           leave the preview as is
+  const source = sources.asSource(src);
   for (const p of out) { if (p.apolloTitle == null) p.apolloTitle = p.title || ''; if (!p.titleSource) p.titleSource = 'Apollo (not verified on LinkedIn)'; }
-  let need = out.filter((p) => !p.profileUrl || p.nameMasked);
-  if (!need.length || params.resolve === 'none') return out;
-  if (params.resolve === 'apollo' || params.resolve === 'apollo+search') {
-    const { people: full, requested, enriched } = await apollo.enrichPeople(apiKey, out, opts);
-    logger.info(`    enrichment: ${enriched}/${requested} filled in`);
-    out = full.map((p) => ({ ...p, seniority: SENIORITY_LABEL[p.seniority] || p.seniority || '', function: p.function || (p.departments || []).join(', '), resolvedBy: p.profileUrl && !p.nameMasked ? 'apollo' : p.resolvedBy }));
-    need = out.filter((p) => !p.profileUrl || p.nameMasked);
-    if (params.resolve === 'apollo' || !need.length) {
-      for (const p of need) p.note = 'Apollo enrichment returned no LinkedIn URL for this person';
-      return out;
-    }
-    logger.info(`    ${need.length} still without a URL after Apollo - trying web search`);
-  }
-  const providers = params.searchProviders || [];
-  if (!providers.length) throw new Error('no web search provider configured - set SERPER_API_KEY, TAVILY_API_KEY, BRAVE_SEARCH_API_KEY or GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX on the server, or choose Apollo enrichment');
-  let found = 0;
-  for (const p of out) {
-    if (p.profileUrl && !p.nameMasked) continue;
-    try {
-      const hit = await websearch.findProfile(
-        { apolloId: p.apolloId, firstName: p.firstName, lastMasked: p.lastMasked, title: p.title, company: p.apolloOrgName || p.company || org.name },
-        providers,
-        { ...opts, gl: websearch.countryCode(params.locations), counter: opts.ledger }
-      );
-      if (hit) {
-        found++;
-        p.name = hit.fullName || p.name;
-        p.nameMasked = false;
-        p.profileUrl = hit.profileUrl;
-        if (hit.location) p.location = hit.location;
-        p.resolvedBy = hit.provider;
-        if (!verifyTitle(p, hit.titleSeen, 'LinkedIn (web search)')) logger.warn(`    rejected ${p.name}: ${p.rejected}`);
-        else if (!hit.titleSeen) p.titleSource = 'Apollo (LinkedIn result showed no title)';
-      } else {
-        p.note = 'LinkedIn URL not found by web search';
-      }
-    } catch (err) {
-      if (err.quota) {
-        logger.warn(`    ${err.message}`);
-        p.note = 'web search quota exhausted - rerun later or use Apollo enrichment';
-        params.searchExhausted = true;
-        // keep going so the remaining people are still listed (masked)
-        for (const q of out) if (q !== p && (!q.profileUrl || q.nameMasked) && !q.note) q.note = p.note;
-        break;
-      }
-      // One person's search failing (network blip, odd response) must not
-      // fail the company: note it and carry on with the next person.
-      logger.warn(`    web search failed for ${p.name}: ${err.message}`);
-      p.note = `web search failed: ${err.message}`;
-    }
-  }
-  logger.info(`    web search: ${found}/${need.length} profiles resolved`);
+  const short = (list) => list.filter((p) => fields.missing(p, RESOLVE_FIELDS).length);
+  if (!short(out).length || params.resolve === 'none') return out;
+  const steps = [];
+  if (params.resolve === 'apollo' || params.resolve === 'apollo+search') steps.push(enrichStep(source, opts));
+  if (params.resolve !== 'apollo') steps.push(webSearchStep(org, params, opts));
+  out = await fields.waterfall(out, steps, {
+    fields: RESOLVE_FIELDS,
+    initialSource: source.name,
+    onStep: (name, { stillShort }) => { if (stillShort && name === source.name && steps.length > 1) logger.info(`    ${stillShort} still without a URL after Apollo - trying web search`); }
+  });
+  if (params.resolve === 'apollo') for (const p of short(out)) p.note = 'Apollo enrichment returned no LinkedIn URL for this person';
   const kept = out.filter((p) => !p.rejected);
   if (kept.length < out.length) logger.info(`    ${out.length - kept.length} dropped: LinkedIn shows a designation outside the ICP`);
   return kept;
@@ -325,9 +352,10 @@ async function resolvePeople(apiKey, org, out, params, opts = {}) {
 
 // Search up to the target and resolve them: the one-shot path used by
 // non-automatic runs, Replace, and tests.
-async function findPeople(apiKey, org, params, opts = {}) {
-  const { pool } = await searchCandidates(apiKey, org, params, { ...opts, limit: params.peoplePerCompany });
-  return resolvePeople(apiKey, org, pool, params, opts);
+async function findPeople(src, org, params, opts = {}) {
+  const source = sources.asSource(src);
+  const { pool } = await searchCandidates(source, org, params, { ...opts, limit: params.peoplePerCompany });
+  return resolvePeople(source, org, pool, params, opts);
 }
 
 // "Healthcare" should match Apollo's "hospital & health care", "Retail" its
@@ -359,11 +387,12 @@ function companyRow(company, status, note, org) {
 
 // Runs the whole job. `onProgress(state)` is called after each company so
 // a UI can show live counts; `shouldStop()` lets a run end early.
-async function runJob({ apiKey, fileBuffer, filename, params, onProgress = () => {}, shouldStop = () => false, fetchImpl, rows = [], onPool = null }) {
-  if (!apiKey) throw new Error('APOLLO_API_KEY is not set on the server');
+async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename, params, onProgress = () => {}, shouldStop = () => false, fetchImpl, rows = [], onPool = null }) {
+  if (!apiKey && !givenSource) throw new Error('APOLLO_API_KEY is not set on the server');
+  const source = sources.asSource(givenSource || apiKey);
   const companies = parseCompaniesFile(fileBuffer, filename);
-  // Every Apollo call is counted here so the job can show where credits went.
-  const ledger = apollo.newLedger();
+  // Every people-source call is counted here so the job can show where credits went.
+  const ledger = source.newLedger();
   const opts = { ledger, ...(fetchImpl ? { fetchImpl } : {}) };
   // `rows` may be the caller's own array so partial results are downloadable mid-run.
   const state = { total: companies.length, done: 0, found: 0, notFound: 0, noPeople: 0, prospects: 0, errors: 0, current: '', apollo: ledger };
@@ -389,7 +418,7 @@ async function runJob({ apiKey, fileBuffer, filename, params, onProgress = () =>
         matchedBy = 'domain';
       } else if (params.resolve === 'apollo' || params.resolve === 'apollo+search') {
         // Credit modes only: Apollo organization lookup (1 credit per company).
-        ({ organization: org, matchedBy, reason } = await apollo.findOrganization(apiKey, company, opts));
+        ({ organization: org, matchedBy, reason } = await source.findOrganization(company, opts));
       } else {
         // Free modes: find the company website by web search, then let People
         // Search filter by that domain. No Apollo credit is ever spent here.
@@ -426,15 +455,15 @@ async function runJob({ apiKey, fileBuffer, filename, params, onProgress = () =>
         if (params.auto && params.candidatePool) {
           // Whole pool once (0 credits), then only the first batch goes through URL lookup now;
           // later batches are drawn from the pool by the automation rounds.
-          const { pool, expansions } = await searchCandidates(apiKey, org, params, { ...opts, llm: params.llm || null });
+          const { pool, expansions } = await searchCandidates(source, org, params, { ...opts, llm: params.llm || null });
           const batch = pool.splice(0, params.candidatePool);
-          people = await resolvePeople(apiKey, org, batch, params, opts);
+          people = await resolvePeople(source, org, batch, params, opts);
           if (typeof onPool === 'function' && (batch.length || pool.length)) onPool(company, org, pool, expansions);
           poolNote = pool.length ? `${pool.length} more candidate${pool.length === 1 ? '' : 's'} in reserve` : '';
           if (expansions.length) poolNote = [poolNote, `AI added ${expansions.reduce((a, e) => a + e.added.length, 0)} designation variants`].filter(Boolean).join(' · ');
           state.pooled = (state.pooled || 0) + pool.length;
         } else {
-          people = await findPeople(apiKey, org, params, opts);
+          people = await findPeople(source, org, params, opts);
         }
         // By domain the company's own name comes back on each person.
         if (!org.id && people.length && people[0].apolloOrgName && !company['Company Name']) org.name = people[0].apolloOrgName;
@@ -444,7 +473,7 @@ async function runJob({ apiKey, fileBuffer, filename, params, onProgress = () =>
           // them apart, so the row says what actually happened.
           let known = !!org.id, anyone = null;
           if (!org.id) {
-            try { const probe = await apollo.searchPeople(apiKey, org, { titles: [], locations: [], perPage: 1 }, opts); anyone = probe.total; known = probe.total > 0 || probe.people.length > 0; if (known && probe.people[0] && probe.people[0].company) org.name = company['Company Name'] || probe.people[0].company; } catch (err) { logger.warn(`    probe for ${org.domain} failed: ${err.message}`); }
+            try { const probe = await source.searchPeople(org, { titles: [], locations: [], perPage: 1 }, opts); anyone = probe.total; known = probe.total > 0 || probe.people.length > 0; if (known && probe.people[0] && probe.people[0].company) org.name = company['Company Name'] || probe.people[0].company; } catch (err) { logger.warn(`    probe for ${org.domain} failed: ${err.message}`); }
           }
           const why = known
             ? `Apollo lists ${anyone != null ? anyone + ' people' : 'people'} for ${org.domain || org.name}, but none with the searched designations in the chosen geography`
@@ -462,7 +491,7 @@ async function runJob({ apiKey, fileBuffer, filename, params, onProgress = () =>
       logger.error(`[${name}] error: ${err.message}`);
       rows.push({ ...companyRow(company, 'Error', err.message), name: 'Error' });
       state.errors++;
-      if (/rejected the API key|plan/i.test(err.message)) {
+      if (source.isFatal(err)) {
         state.fatal = err.message;
         break;
       }

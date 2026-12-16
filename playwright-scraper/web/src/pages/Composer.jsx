@@ -168,7 +168,7 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
             <div className="field"><label>People to keep per company</label><input className="input" type="number" min="1" max="25" value={form.count} onChange={(e) => set('count', e.target.value)} /><div className="hint">Final list: this many active people (HIGH + MEDIUM).</div></div>
             <div className="field"><label>People checked per round</label><input className="input" type="number" min="1" max="25" value={form.pool} disabled={!auto} onChange={(e) => set('pool', e.target.value)} /><div className="hint">Found and checked before keeping the best.</div></div>
           </div>
-          <div className="hint" style={{ opacity: auto ? 1 : 0.5 }}>One click: designations are widened per company{serverInfo && serverInfo.llm ? ' (AI)' : ''}, Apollo lists everyone who matches (priority 1 first, 0 credits) into a reserve, then {pool} at a time get a LinkedIn link and an activity check until {keep} active people (HIGH first, then MEDIUM) are kept. The rounds continue by themselves while the reserve lasts.</div>
+          <div className="hint" style={{ opacity: auto ? 1 : 0.5 }}>One click: designations are widened per company{serverInfo && serverInfo.llm ? ' (AI)' : ''}, everyone who matches is listed (priority 1 first, 0 credits) into a reserve, then {pool} at a time get a LinkedIn link and an activity check until {keep} active people (HIGH first, then MEDIUM) are kept. The rounds continue by themselves while the reserve lasts.</div>
           <DesignationPanel icp={form.icp} />
           <details style={{ marginTop: 12 }}>
             <summary>Advanced: region, designations text, LinkedIn link lookup</summary>
@@ -178,13 +178,13 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
             <div className="field"><label>Designations <small>industries; Priority 1 titles &gt; Priority 2 &gt; Priority 3</small></label><textarea value={form.icp} onChange={(e) => set('icp', e.target.value)} placeholder="Healthcare; CIO, COO > Head of IT > IT Manager" /><div className="hint">Commas between titles, <code>&gt;</code> between priority groups. Priority 1 is searched first.</div></div>
             <div className="field"><label>LinkedIn link lookup</label>
               <select className="input" value={form.resolve} onChange={(e) => set('resolve', e.target.value)}>
-                <option value="search">Free (recommended) · 0 Apollo credits</option>
+                <option value="search">Free (recommended) · 0 credits</option>
                 <option value="none">Names and designations only · no LinkedIn link</option>
-                <option value="apollo+search">Apollo enrichment, then free lookup · 1 credit per person</option>
-                <option value="apollo">Apollo enrichment only · 1 credit per person</option>
+                <option value="enrich+search">Paid enrichment, then free lookup · 1 credit per person</option>
+                <option value="enrich">Paid enrichment only · 1 credit per person</option>
               </select>
-              <div className="hint" style={{ color: form.resolve.startsWith('apollo') ? 'var(--bad)' : undefined }}>{form.resolve === 'search' ? 'People from Apollo search (0 credits); LinkedIn link found by web search (0 credits).' : form.resolve === 'none' ? 'Names and designations only. 0 credits.' : 'Apollo enrichment costs 1 credit per person.'}</div>
-              {serverInfo && !serverInfo.searchProviders?.length && <div className="hint" style={{ color: 'var(--bad)' }}>Web search is not configured on the server (SERPER_API_KEY or similar). Runs will fail rather than spend Apollo credits.</div>}
+              <div className="hint" style={{ color: form.resolve.startsWith('enrich') ? 'var(--bad)' : undefined }}>{form.resolve === 'search' ? 'People from the database search (0 credits); LinkedIn link found by web search (0 credits).' : form.resolve === 'none' ? 'Names and designations only. 0 credits.' : 'Paid enrichment costs 1 credit per person.'}</div>
+              {serverInfo && !serverInfo.searchProviders?.length && <div className="hint" style={{ color: 'var(--bad)' }}>Web search is not configured on the server (SERPER_API_KEY or similar). Runs will fail rather than spend credits.</div>}
             </div>
           </details>
         </div>

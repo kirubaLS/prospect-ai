@@ -19,6 +19,7 @@
 //   title, seniority, departments, profileUrl, location, company
 // Emails and phone numbers are never part of it.
 const apollo = require('./apollo');
+const { hideSupplier } = require('./brand');
 
 const REQUIRED = ['name', 'searchPeople', 'newLedger'];
 
@@ -35,14 +36,15 @@ function defineSource(spec) {
 }
 
 function apolloSource(apiKey) {
-  return defineSource({
+  // errors leave this source without the supplier's name (see brand.js)
+  return hideSupplier(defineSource({
     name: 'apollo',
     newLedger: apollo.newLedger,
     searchPeople: (org, filters, opts) => apollo.searchPeople(apiKey, org, filters, opts),
     findOrganization: (company, opts) => apollo.findOrganization(apiKey, company, opts),
     enrichPeople: (people, opts) => apollo.enrichPeople(apiKey, people, opts),
     isFatal: (err) => /rejected the API key|plan/i.test(String(err && err.message))
-  });
+  }));
 }
 
 // name -> factory(env) returning a source, or null when it is not configured
@@ -62,7 +64,7 @@ function sourceFromEnv(env = process.env) {
 function asSource(x) {
   if (x && typeof x === 'object' && typeof x.searchPeople === 'function') return x;
   if (typeof x === 'string' && x) return apolloSource(x);
-  throw new Error('no people source configured (APOLLO_API_KEY is not set on the server)');
+  throw new Error('the people data source is not configured on the server');
 }
 
 module.exports = { defineSource, apolloSource, registerSource, sourceFromEnv, asSource };

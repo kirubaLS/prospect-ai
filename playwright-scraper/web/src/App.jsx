@@ -62,7 +62,7 @@ export default function App() {
         <div className="side-h">Runs <small>this browser</small></div>
         <div className="runlist">{jobs.length ? jobs.map((j) => <button key={j.id} className={'runitem' + (j.id === currentId ? ' active' : '')} onClick={() => { setCurrentId(j.id); setComposer(false); }}><div><div className="t">{j.label}</div><div className="s">{j.project ? j.project.name + ' · ' : ''}{j.progress.prospects} people · {new Date(j.startedAt || j.queuedAt).toLocaleDateString()}</div></div><Pill kind={statusKind(j.status)} live={busy(j)}>{j.status === 'queued' ? `queued ${j.ahead}` : j.status === 'running' ? 'finding' : j.status === 'automating' ? 'checking' : j.status}</Pill></button>) : <div className="hint" style={{ padding: '6px 9px' }}>No runs yet.</div>}</div>
         <div className="side-foot">
-          {info && !info.apolloKeySet && <Pill kind="bad">Apollo key missing on server</Pill>}
+          {info && !info.sourceReady && <Pill kind="bad">Data source not set up on server</Pill>}
           {busyInfo && busyInfo.running && !busyInfo.mine && <span>Another user's run is in progress{busyInfo.queued ? ` · ${busyInfo.queued} waiting` : ''}. Yours will queue.</span>}
           <button className="ghost" onClick={() => setTheme(theme === 'dark' ? 'light' : theme === 'light' ? '' : 'dark')}>◐ Theme: {theme === 'dark' ? 'dark' : theme === 'light' ? 'light' : 'system'}</button>
           <SkinPick />

@@ -324,7 +324,7 @@ function verifyTitle(p, seen, source) {
   if (!t) return true;
   const titles = p.searchTitles || [];
   if (titles.length && fitOf(t, { titles, role: p.icpRole, label: p.icpLabel }, p.employees).kind === 'none') {
-    p.rejected = `${source} shows "${t}", which is not one of the designations searched (Apollo listed "${p.apolloTitle}")`;
+    p.rejected = `${source} shows "${t}", which is not one of the designations searched (the database listed "${p.apolloTitle}")`;
     return false;
   }
   p.title = t;
@@ -394,7 +394,7 @@ function webSearchStep(org, params, opts) {
     sourceOf: (p) => p.resolvedBy,
     async run(people) {
       const providers = params.searchProviders || [];
-      if (!providers.length) throw new Error('no web search provider configured - set SERPER_API_KEY, TAVILY_API_KEY, BRAVE_SEARCH_API_KEY or GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX on the server, or choose Apollo enrichment');
+      if (!providers.length) throw new Error('no web search provider configured - set SERPER_API_KEY, TAVILY_API_KEY, BRAVE_SEARCH_API_KEY or GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX on the server, or choose paid enrichment');
       const need = people.filter((p) => fields.missing(p, RESOLVE_FIELDS).length);
       let found = 0;
       for (const p of need) {
@@ -415,14 +415,14 @@ function webSearchStep(org, params, opts) {
             if (hit.location && fields.check('location', hit.location).ok) p.location = hit.location;
             p.resolvedBy = hit.provider;
             if (!verifyTitle(p, hit.titleSeen, 'LinkedIn (web search)')) logger.warn(`    rejected ${p.name}: ${p.rejected}`);
-            else if (!hit.titleSeen) p.titleSource = 'Apollo (LinkedIn result showed no title)';
+            else if (!hit.titleSeen) p.titleSource = 'Database (LinkedIn result showed no title)';
           } else {
             p.note = 'LinkedIn URL not found by web search';
           }
         } catch (err) {
           if (err.quota) {
             logger.warn(`    ${err.message}`);
-            p.note = 'web search quota exhausted - rerun later or use Apollo enrichment';
+            p.note = 'web search quota exhausted - rerun later or use paid enrichment';
             params.searchExhausted = true;
             // keep going so the remaining people are still listed (masked)
             for (const q of need) if (q !== p && fields.missing(q, RESOLVE_FIELDS).length && !q.note) q.note = p.note;
@@ -448,7 +448,7 @@ async function resolvePeople(src, org, out, params, opts = {}) {
   //                  it left without a URL
   //   none           leave the preview as is
   const source = sources.asSource(src);
-  for (const p of out) { if (p.apolloTitle == null) p.apolloTitle = p.title || ''; if (!p.titleSource) p.titleSource = 'Apollo (not verified on LinkedIn)'; }
+  for (const p of out) { if (p.apolloTitle == null) p.apolloTitle = p.title || ''; if (!p.titleSource) p.titleSource = 'Database (not verified on LinkedIn)'; }
   const short = (list) => list.filter((p) => fields.missing(p, RESOLVE_FIELDS).length);
   if (!short(out).length || params.resolve === 'none') return out;
   const steps = [];
@@ -459,7 +459,7 @@ async function resolvePeople(src, org, out, params, opts = {}) {
     initialSource: source.name,
     onStep: (name, { stillShort }) => { if (stillShort && name === source.name && steps.length > 1) logger.info(`    ${stillShort} still without a URL after Apollo - trying web search`); }
   });
-  if (params.resolve === 'apollo') for (const p of short(out)) p.note = 'Apollo enrichment returned no LinkedIn URL for this person';
+  if (params.resolve === 'apollo') for (const p of short(out)) p.note = 'Paid enrichment returned no LinkedIn URL for this person';
   const kept = out.filter((p) => !p.rejected);
   if (kept.length < out.length) logger.info(`    ${out.length - kept.length} dropped: LinkedIn shows a designation outside the ICP`);
   return kept;
@@ -508,7 +508,7 @@ function companyRow(company, status, note, org) {
 // Runs the whole job. `onProgress(state)` is called after each company so
 // a UI can show live counts; `shouldStop()` lets a run end early.
 async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename, params, onProgress = () => {}, shouldStop = () => false, fetchImpl, rows = [], onPool = null }) {
-  if (!apiKey && !givenSource) throw new Error('APOLLO_API_KEY is not set on the server');
+  if (!apiKey && !givenSource) throw new Error('the people data source is not configured on the server');
   const source = sources.asSource(givenSource || apiKey);
   const companies = parseCompaniesFile(fileBuffer, filename);
   // Every people-source call is counted here so the job can show where credits went.
@@ -544,7 +544,7 @@ async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename
         // Search filter by that domain. No Apollo credit is ever spent here.
         const providers = params.searchProviders || [];
         const coName = company['Company Name'] || (company['LinkedIn URL'] ? nameFromLinkedInUrl(company['LinkedIn URL']) : '');
-        if (!providers.length) reason = 'no Website column and web search is not configured - add a Website column (0 credits) or choose Apollo enrichment (1 credit per company)';
+        if (!providers.length) reason = 'no Website column and web search is not configured - add a Website column (0 credits) or choose paid enrichment (1 credit per company)';
         else if (!coName) reason = 'no company name, website or LinkedIn URL';
         else {
           try {
@@ -598,8 +598,8 @@ async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename
             try { const probe = await source.searchPeople(org, { titles: [], locations: [], perPage: 1 }, opts); anyone = probe.total; known = probe.total > 0 || probe.people.length > 0; if (known && probe.people[0] && probe.people[0].company) org.name = company['Company Name'] || probe.people[0].company; } catch (err) { logger.warn(`    probe for ${org.domain} failed: ${err.message}`); }
           }
           const why = known
-            ? `Apollo lists ${anyone != null ? anyone + ' people' : 'people'} for ${org.domain || org.name}, but none with the searched designations in the chosen geography`
-            : `Apollo has no people under the domain ${org.domain} - check the website domain Apollo shows for this company and paste that`;
+            ? `The database lists ${anyone != null ? anyone + ' people' : 'people'} for ${org.domain || org.name}, but none with the searched designations in the chosen geography`
+            : `The database has no people under the domain ${org.domain} - check the company's website domain and paste that`;
           rows.push({ ...companyRow(company, known ? 'No people found' : 'Company not found', [industryNote, why].filter(Boolean).join('; '), org), name: known ? 'No people found' : 'Company not found' });
           if (known) state.noPeople++; else state.notFound++;
         } else {
@@ -651,7 +651,7 @@ function sortRowsByActivity(rows) {
 // the profile (no data API has it). Company Status / Note explain rows
 // with nothing found. Nothing else, and never emails or phone numbers.
 const OUTPUT_COLUMNS = [
-  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Buying Role', 'buyingRole'], ['ICP Fit', 'icpFit'], ['Fit Reason', 'fitReason'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Verification', 'verification'], ['Verification Note', 'verificationNote'], ['Evidence', 'evidenceText'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
+  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Buying Role', 'buyingRole'], ['ICP Fit', 'icpFit'], ['Fit Reason', 'fitReason'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Verification', 'verification'], ['Verification Note', 'verificationNote'], ['Evidence', 'evidenceText'], ['Listed Designation', 'apolloTitle'], ['Location', 'location'],
   ['LinkedIn URL', 'profileUrl'], ['Activity', 'activity'], ['Activity Proof', 'activityProof'], ['Activity Note', 'activityReason'], ['Last Activity', 'activityDate'], ['Connections', 'connections'], ['Followers', 'followers'],
   ['Note', 'note'], ['Company Website', 'companyWebsite'], ['Company LinkedIn URL', 'companyUrl']
 ];

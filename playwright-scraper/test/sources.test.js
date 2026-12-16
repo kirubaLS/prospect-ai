@@ -53,7 +53,7 @@ const jobs = require('../src/jobs');
 
   // --- source interface ---
   assert.throws(() => sources.defineSource({ name: 'x' }), /missing "searchPeople"/);
-  assert.throws(() => sources.asSource(''), /no people source configured/);
+  assert.throws(() => sources.asSource(''), /data source is not configured/);
   assert.strictEqual(sources.sourceFromEnv({}), null, 'no key -> not configured');
   assert.strictEqual(sources.sourceFromEnv({ APOLLO_API_KEY: 'k' }).name, 'apollo');
   assert.throws(() => sources.sourceFromEnv({ PEOPLE_SOURCE: 'nope' }), /unknown PEOPLE_SOURCE/);
@@ -91,6 +91,6 @@ const jobs = require('../src/jobs');
   assert.strictEqual(rows[1].profileUrl, 'https://www.linkedin.com/in/vik');
   assert.deepStrictEqual(rows[1].fieldSources, { name: 'fakedb', profileUrl: 'fakedb' });
   assert.strictEqual(rows[1].resolvedBy, 'fakedb');
-  await assert.rejects(jobs.runJob({ fileBuffer: csv, filename: 'c.csv', params: {} }), /APOLLO_API_KEY is not set/);
+  await assert.rejects(jobs.runJob({ fileBuffer: csv, filename: 'c.csv', params: {} }), /data source is not configured/);
   console.log('PASS: people-source interface');
 })().catch((err) => { console.error('FAIL:', err.stack || err.message); process.exit(1); });

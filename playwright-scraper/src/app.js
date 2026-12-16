@@ -15,6 +15,7 @@ const logger = require('./logger');
 const { stampRow, pickOrder, runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, applyProfileFacts, disqualified, personKey, sortRowsByActivity } = require('./jobs');
 const llm = require('./llm');
 const brief = require('./brief');
+const { publicView, resolveMode } = require('./brand');
 const { providersFromEnv } = require('./websearch');
 const { sourceFromEnv } = require('./sources');
 const costs = require('./costs');
@@ -72,7 +73,7 @@ function keepAlive(on) {
 
 function sendJson(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(body));
+  res.end(JSON.stringify(publicView(body))); // supplier-named keys and modes never leave the server
 }
 
 function readBody(req) {
@@ -195,10 +196,10 @@ async function removeAndReplace(job, idx, { replace = true, awaitActivity = fals
   if (!replace) { logger.info(`Job ${job.id}: deleted ${row.name} (${row.company}), no replacement`); return { row, replacement: null, message: `${row.name} deleted` }; }
   const exclude = new Set([...job.removed.filter((r) => r.company === row.company).map((r) => r.key), ...job.rows.filter((r) => same(r) && r.name).map(personKey)]);
   const org = { id: row.apolloOrgId || null, domain: row.apolloDomain || null, name: row.company, industry: row.industry || '', employees: row.employees ?? null };
-  if (!org.id && !org.domain) return { row, replacement: null, message: 'removed; cannot search again for this company (no Apollo id or domain on the row)' };
+  if (!org.id && !org.domain) return { row, replacement: null, message: 'removed; cannot search again for this company (no company id or domain on the row)' };
   const people = await nextCandidates(job, companyKey(row), org, 1, exclude);
   const p = people[0] || null;
-  if (!p) { logger.info(`Job ${job.id}: removed ${row.name} (${row.company}); no one left in Apollo`); return { row, replacement: null, message: `${row.name} removed; no one else in Apollo matches this company's geography/ICP` }; }
+  if (!p) { logger.info(`Job ${job.id}: removed ${row.name} (${row.company}); no one left in Apollo`); return { row, replacement: null, message: `${row.name} removed; no one else in the database matches this company's geography/ICP` }; }
   const companyBits = Object.fromEntries(Object.entries(row).filter(([k]) => ['company', 'companyUrl', 'companyWebsite', 'companyStatus', 'apolloOrg', 'apolloOrgId', 'apolloDomain', 'industry', 'employees', 'hq'].includes(k)));
   const after = job.rows.map((r, i) => (same(r) ? i : -1)).filter((i) => i >= 0).pop();
   const at = after == null ? Math.min(idx, job.rows.length) : after + 1;
@@ -368,7 +369,7 @@ async function autoStage(job, { fromRound, toRound, onlyKey = null }) {
       const left = foundRows(job, k);
       c.needsRound = c.rounds + 1;
       if (job.pools && job.pools[k] && !poolLeft(job, k)) c.exhausted = true;
-      const msg = c.exhausted ? `${c.good}/${job.params.finalTarget} HIGH/MEDIUM - every Apollo match for this geography/ICP (all priorities) has been checked` : `${c.good}/${job.params.finalTarget} HIGH/MEDIUM after ${c.rounds} round${c.rounds === 1 ? '' : 's'} - ${poolLeft(job, k)} more in reserve; press Next round to check the next batch`;
+      const msg = c.exhausted ? `${c.good}/${job.params.finalTarget} HIGH/MEDIUM - every match for this geography/ICP (all priorities) has been checked` : `${c.good}/${job.params.finalTarget} HIGH/MEDIUM after ${c.rounds} round${c.rounds === 1 ? '' : 's'} - ${poolLeft(job, k)} more in reserve; press Next round to check the next batch`;
       if (left.length) for (const r of left) { r.autoNote = msg; r.needsRound = c.exhausted ? 0 : c.needsRound; }
       else {
         const ref = job.rows.find((r) => companyKey(r) === k);
@@ -419,7 +420,7 @@ function publicJob(j) {
 function startJob({ owner, fileBuffer, filename, project = null, geography, icp, peoplePerCompany, label, resolve, activityCheck = false, activityScheme = 'standard', activityMaxItems = null, activityAutoFill = false, auto = false, candidatePool = 7, autoRounds = 2 }) {
   if (!owner) throw new Error('missing owner token - reload the page');
   if (queue.length >= MAX_QUEUED) throw new Error(`the queue is full (${MAX_QUEUED} jobs waiting) - try again later`);
-  if (!PEOPLE_SOURCE) throw new Error('APOLLO_API_KEY is not set on the server');
+  if (!PEOPLE_SOURCE) throw new Error('the people data source is not configured on the server');
   const finalTarget = Math.min(MAX_PEOPLE_PER_COMPANY, Math.max(1, parseInt(peoplePerCompany, 10) || 4));
   // Single-click automation searches a wider pool per company (7 by default),
   // labels them, and keeps `finalTarget` HIGH/MEDIUM people.
@@ -432,8 +433,9 @@ function startJob({ owner, fileBuffer, filename, project = null, geography, icp,
   // search for the LinkedIn URL. Credit-costing enrichment runs only when
   // 'apollo' or 'apollo+search' is asked for explicitly; a missing web search
   // key is an error, never a silent switch to credits.
+  resolve = resolveMode(resolve); // public names 'enrich' / 'enrich+search'
   resolve = ['search', 'apollo', 'apollo+search', 'none'].includes(resolve) ? resolve : 'search';
-  if ((resolve === 'search' || resolve === 'apollo+search') && !SEARCH_PROVIDERS.length) throw new Error('web search is not configured on the server (SERPER_API_KEY, TAVILY_API_KEY, BRAVE_SEARCH_API_KEY or GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX) - choose Apollo enrichment or none');
+  if ((resolve === 'search' || resolve === 'apollo+search') && !SEARCH_PROVIDERS.length) throw new Error('web search is not configured on the server (SERPER_API_KEY, TAVILY_API_KEY, BRAVE_SEARCH_API_KEY or GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX) - choose paid enrichment or none');
 
   const id = crypto.randomBytes(6).toString('hex');
   const job = {
@@ -552,7 +554,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    if (url.pathname === '/presets') return send(200, { apolloKeySet: !!PEOPLE_SOURCE, searchProviders: SEARCH_PROVIDERS.map((p) => p.name), apify: APIFY.configured, llm: LLM.configured ? LLM.model : null, presets: presets() });
+    if (url.pathname === '/presets') return send(200, { sourceReady: !!PEOPLE_SOURCE, searchProviders: SEARCH_PROVIDERS.map((p) => p.name), apify: APIFY.configured, llm: LLM.configured ? LLM.model : null, presets: presets() });
 
     // Plain-language brief -> structured ICP, shown back before anything runs.
     if (url.pathname === '/brief' && req.method === 'POST') {

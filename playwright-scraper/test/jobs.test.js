@@ -89,7 +89,7 @@ const fetchImpl = async (url, init) => {
   assert.match(empty.note, /Industry "retail" not in ICP list/);
 
   const out = jobs.toCsv(rows);
-  assert.ok(out.startsWith('Company,Company Status,Name,Designation,Buying Role,ICP Fit,Fit Reason,Designation Source,Verified On,Employer Check,Verification,Verification Note,Evidence,Apollo Designation,Location,LinkedIn URL,Activity,Activity Proof,Activity Note,Last Activity,Connections,Followers,Note,Company Website,Company LinkedIn URL\r\n'), 'only the requested columns: ' + out.split('\r\n')[0]);
+  assert.ok(out.startsWith('Company,Company Status,Name,Designation,Buying Role,ICP Fit,Fit Reason,Designation Source,Verified On,Employer Check,Verification,Verification Note,Evidence,Listed Designation,Location,LinkedIn URL,Activity,Activity Proof,Activity Note,Last Activity,Connections,Followers,Note,Company Website,Company LinkedIn URL\r\n'), 'only the requested columns: ' + out.split('\r\n')[0]);
   assert.ok(!/Seniority|Function|Match|Rank|Industry|Employees|HQ/.test(out.split('\r\n')[0]), 'no extra columns');
   assert.ok(!/secret@example|1234567890|email|phone|has_email/i.test(out), 'no contact details in the CSV');
 
@@ -272,7 +272,7 @@ const fetchImpl = async (url, init) => {
   // designation guardrail: the LinkedIn-seen title is written out and must still be ICP
   const vp = () => ({ name: 'Priya N', title: 'IT Head', searchTitles: ['Head of IT', 'IT Head', 'CIO'] });
   let v = vp(); assert.strictEqual(jobs.verifyTitle(v, 'Head - Information Technology', 'LinkedIn (web search)'), false, 'a title outside the searched designations rejects the person');
-  assert.match(v.rejected, /shows "Head - Information Technology".*Apollo listed "IT Head"/);
+  assert.match(v.rejected, /shows "Head - Information Technology".*the database listed "IT Head"/);
   v = vp(); assert.strictEqual(jobs.verifyTitle(v, 'Chief Information Officer (CIO)', 'LinkedIn (web search)'), true);
   assert.deepStrictEqual([v.title, v.apolloTitle, v.titleSource], ['Chief Information Officer (CIO)', 'IT Head', 'LinkedIn (web search)'], 'LinkedIn wording replaces Apollo wording; Apollo kept in its own column');
   v = vp(); assert.strictEqual(jobs.verifyTitle(v, 'Assistant to the CIO', 'LinkedIn profile'), false, 'exclusions apply to the verified title too');

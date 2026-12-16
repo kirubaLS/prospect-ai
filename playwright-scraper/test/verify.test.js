@@ -11,7 +11,7 @@ const websearch = require('../src/websearch');
   const state = (r) => verify.verification(r, { now }).state;
 
   // --- states ---
-  assert.strictEqual(state(person({ titleSource: 'Apollo (not verified on LinkedIn)' })), 'Unverified', 'database-only designation');
+  assert.strictEqual(state(person({ titleSource: 'Database (not verified on LinkedIn)' })), 'Unverified', 'database-only designation');
   assert.strictEqual(state(person({ titleSource: 'LinkedIn (web search)', employerCheck: 'Employer shown on LinkedIn search result', checkedAt: '2026-12-10' })), 'Likely');
   assert.strictEqual(state(person({ titleSource: 'LinkedIn profile', employerCheck: 'Current employer confirmed on LinkedIn profile', checkedAt: '2026-12-10' })), 'Verified');
   const stale = verify.verification(person({ titleSource: 'LinkedIn profile', employerCheck: 'Current employer confirmed on LinkedIn profile', checkedAt: '2026-06-01' }), { now });

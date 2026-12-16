@@ -124,6 +124,14 @@ order, a role fit for Priority 1 ahead of a listed Priority 2. "ICP Fit"
 and "Fit Reason" in the export say how each person was judged, in words.
 `ROLE_MATCHING=0` on the server keeps to listed designations only.
 
+**The data supplier is never named to a customer.** The supplier's name
+stays in server code and settings. `playwright-scraper/src/brand.js` is the
+boundary: every JSON reply has supplier-named keys and modes renamed, the
+supplier's error messages are reworded before they reach a row or the
+screen, the sheet column is "Listed Designation", and the paid lookup modes
+are called `enrich` / `enrich+search`. Server logs and environment
+variables (`APOLLO_API_KEY`) still use the real name.
+
 **Describe your customer in your own words.** The "Describe your customer"
 box at the top of a new run takes a plain description ("We sell fleet
 tracking to logistics companies in South India. Reach the operations and
@@ -161,7 +169,7 @@ priority-list order.
 LinkedIn shows: the web-search result title when the profile is found,
 replaced by the profile's current position once the activity check has
 fetched it. Apollo's title is only the search key and sits in its own
-"Apollo Designation" column; "Designation Source" says which it was. The
+"Listed Designation" column; "Designation Source" says which it was. The
 LinkedIn-seen title is re-checked against the designations searched (typed
 plus AI variants, same exclusions): someone whose LinkedIn says "Sales
 Executive" while Apollo said "CEO" is dropped, not written out (flagged

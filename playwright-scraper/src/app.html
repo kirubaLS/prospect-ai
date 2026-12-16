@@ -165,7 +165,7 @@
     <div class="side-h">Runs <small class="hint" style="font-weight:400">this browser</small></div>
     <div class="runs"><table class="jobs"><tbody id="jobs"></tbody></table></div>
     <div class="side-foot">
-      <span id="keywarn" class="pill" style="display:none">Apollo key missing</span>
+      <span id="keywarn" class="pill" style="display:none">Data source not set up</span>
       <div class="hint" id="serverstate"></div>
       <button class="toggle" id="theme" title="Switch light / dark">◐ Theme</button>
     </div>
@@ -236,10 +236,10 @@
               <div class="hint">Commas between titles, <code>&gt;</code> between priority groups. Priority 1 is searched first.</div>
               <label>LinkedIn link lookup</label>
               <select id="resolve">
-                <option value="search">Free (recommended) · 0 Apollo credits</option>
+                <option value="search">Free (recommended) · 0 credits</option>
                 <option value="none">Names and designations only · no LinkedIn link</option>
-                <option value="apollo+search">Apollo enrichment, then free lookup · 1 credit per person</option>
-                <option value="apollo">Apollo enrichment only · 1 credit per person</option>
+                <option value="enrich+search">Paid enrichment, then free lookup · 1 credit per person</option>
+                <option value="enrich">Paid enrichment only · 1 credit per person</option>
               </select>
               <div class="hint" id="resolvehint"></div>
               <div class="hint" id="searchinfo"></div>
@@ -339,7 +339,7 @@ let activityMaxItems = localStorage.getItem('form.activityMaxItems') || '';
 // Default is the free path. A credit mode is never remembered across page
 // loads: it must be picked again for each visit so it cannot linger unnoticed.
 { const v = localStorage.getItem('form.resolve'); $('resolve').value = v === 'none' ? 'none' : 'search'; $('resolve').addEventListener('change', () => { localStorage.setItem('form.resolve', $('resolve').value); resolveHint(); }); }
-function resolveHint() { const v = $('resolve').value; $('resolvehint').textContent = v === 'search' ? 'People from Apollo search (0 credits); LinkedIn URL found by web search (0 Apollo credits).' : v === 'none' ? 'Names and designations only, no LinkedIn URL. 0 credits.' : v === 'apollo+search' ? 'Apollo enrichment costs 1 credit per person; web search only for people Apollo leaves without a URL.' : 'Apollo enrichment costs 1 credit per person.'; $('resolvehint').style.color = v.startsWith('apollo') ? 'var(--bad)' : ''; }
+function resolveHint() { const v = $('resolve').value; $('resolvehint').textContent = v === 'search' ? 'People from database search (0 credits); LinkedIn URL found by web search (0 credits).' : v === 'none' ? 'Names and designations only, no LinkedIn URL. 0 credits.' : v === 'enrich+search' ? 'Paid enrichment costs 1 credit per person; web search only for people it leaves without a URL.' : 'Paid enrichment costs 1 credit per person.'; $('resolvehint').style.color = v.startsWith('enrich') ? 'var(--bad)' : ''; }
 const resolveValue = () => $('resolve').value || 'search';
 GEO_SHORTCUTS.forEach((g) => { const c = document.createElement('span'); c.className = 'chip'; c.textContent = g; c.onclick = () => { const cur = $('geography').value.trim(); $('geography').value = cur ? cur + '; ' + g : g; $('geography').dispatchEvent(new Event('input')); }; $('geochips').appendChild(c); });
 
@@ -348,12 +348,12 @@ function localPresets() { try { return JSON.parse(localStorage.getItem('presets'
 async function loadPresets() {
   const r = await fetch('/presets');
   const j = await r.json();
-  $('keywarn').style.display = j.apolloKeySet ? 'none' : '';
+  $('keywarn').style.display = j.sourceReady ? 'none' : '';
   const sp = j.searchProviders || [];
   apifyOn = !!j.apify;
-  $('searchinfo').textContent = sp.length ? `Web search: ${sp.join(', ')} · 0 credits` : 'Web search not set up on the server — Apollo enrichment will be used (1 credit per person).';
-  ['search', 'apollo+search'].forEach((v) => { const o = $('resolve').querySelector(`option[value="${v}"]`); o.disabled = !sp.length; });
-  if (!sp.length) setMsg('Web search is not configured on the server - add SERPER_API_KEY (or Tavily/Brave/Google) on Render. Runs will fail rather than spend Apollo credits.', 'err');
+  $('searchinfo').textContent = sp.length ? `Web search: ${sp.join(', ')} · 0 credits` : 'Web search not set up on the server — Paid enrichment will be used (1 credit per person).';
+  ['search', 'enrich+search'].forEach((v) => { const o = $('resolve').querySelector(`option[value="${v}"]`); o.disabled = !sp.length; });
+  if (!sp.length) setMsg('Web search is not configured on the server - add SERPER_API_KEY (or Tavily/Brave/Google) on Render. Runs will fail rather than spend credits.', 'err');
   resolveHint();
   presets = [...j.presets.map((p) => ({ ...p, source: 'server' })), ...localPresets().map((p) => ({ ...p, source: 'mine' }))];
   const sel = $('preset');
@@ -626,10 +626,10 @@ function show(j) {
   $('barfill').style.width = p.total ? Math.round((p.done / p.total) * 100) + '%' : '0';
   $('stats').innerHTML = [['Companies', p.total], ['Processed', p.done], ['Found', p.found], ['Not found', p.notFound], ['No people', p.noPeople], ['Errors', p.errors], ['People', p.prospects]]
     .map(([k, v]) => `<div class="stat"><b>${v ?? 0}</b><span>${k}</span></div>`).join('');
-  const a = p.apollo;
+  const a = p.usage;
   $('nextall').style.display = j.auto && j.status === 'done' && j.auto.short ? '' : 'none'; $('nextall').textContent = j.auto && j.auto.short ? `▶ Next round for ${j.auto.short} short compan${j.auto.short === 1 ? 'y' : 'ies'}` : '';
   $('current').textContent = (j.status === 'automating' ? `Automation · ${(j.auto && j.auto.stage) || ''}${j.activity && j.activity.progress && j.activity.progress.current ? ' · ' + j.activity.progress.current : ''}` : j.status === 'queued' ? `Queued — ${j.ahead} job${j.ahead === 1 ? '' : 's'} ahead of you${busy.running && !busy.mine ? " (another user's job is running)" : ''}` : j.status === 'running' ? (p.current ? 'Working on: ' + p.current : 'Starting…') : (j.error ? 'Failed: ' + j.error : `Finished ${new Date(j.finishedAt).toLocaleString()}`))
-    + (a ? ` · Apollo credits ≈ ${a.estimatedCredits} · web searches ${a.webSearches || 0}` : '');
+    + (a ? ` · credits ≈ ${a.estimatedCredits} · web searches ${a.webSearches || 0}` : '');
   const sc = (j.params && j.params.activityScheme) || 'standard';
   $('legend').innerHTML = sc === 'sharp'
     ? '<span><span class="lbl HIGH">HIGH</span>active on LinkedIn in the last year and 500+ connections</span><span><span class="lbl MEDIUM">MEDIUM</span>active in the last year, under 500 connections</span><span><span class="lbl LOW">LOW</span>nothing on LinkedIn in the last year</span>'
@@ -696,7 +696,7 @@ function summary(p) {
   const icp = p.priorities ? `${p.priorities.length} priority groups · ${p.priorities.flat().length} titles` : `${(p.icpKeywords || []).length} titles`;
   const auto = p.auto ? ` · automatic: ${p.candidatePool} checked → keep ${p.finalTarget} active (${p.autoRounds} rounds)` : '';
   const act = p.activityCheck ? ` · LinkedIn activity rules: ${p.activityScheme && p.activityScheme !== 'standard' ? p.activityScheme : 'standard'}` : ' · LinkedIn activity: on request (LinkedIn activity tab)';
-  const via = { search: 'free LinkedIn lookup', apollo: 'Apollo enrichment (credits)', 'apollo+search': 'Apollo + free lookup (credits)', none: 'no LinkedIn links' }[p.resolve] || '';
+  const via = { search: 'free LinkedIn lookup', enrich: 'Paid enrichment (credits)', 'enrich+search': 'Paid enrichment + free lookup (credits)', none: 'no LinkedIn links' }[p.resolve] || '';
   return `${p.peoplePerCompany}/company · ${esc(geoLabel(p.locations))} · ${icp}${p.industries && p.industries.length ? ` · ${p.industries.length} industries` : ''}${via ? ' · ' + via : ''}${act}${auto}`;
 }
 function icpGroups() {

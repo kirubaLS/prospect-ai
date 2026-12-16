@@ -108,6 +108,22 @@ say "found by web research" in the Note, start as Likely, and the "Evidence"
 column quotes the result, its URL, the provider and the date. A company the
 source fills completely costs no research queries.
 
+**ICP fit: titles are read, not just matched.** Each title is read into a
+job function and a seniority level (`playwright-scraper/src/roles.js`), so
+"Head - IT", "GM IT", "IT Head" and "General Manager (IT)" are all IT at
+Head / Director level; the Indian ladder (GM, DGM, AGM, AVP) is built in.
+Each priority group you type becomes a role: the functions its titles cover,
+each with its own seniority range. A person then fits a group either
+exactly (their title contains a listed designation, fit 100) or by role
+(their title is not listed but reads as the same function inside that
+function's range, fit 85; one level above, fit 75). Role fits are taken
+only on the wider "similar titles" search, never for an excluded title
+(assistant, deputy, trainee...), never below the group's lowest level, and
+never for a title the reader is unsure about. The reserve stays in priority
+order, a role fit for Priority 1 ahead of a listed Priority 2. "ICP Fit"
+and "Fit Reason" in the export say how each person was judged, in words.
+`ROLE_MATCHING=0` on the server keeps to listed designations only.
+
 **Designations are never invented.** The Designation column carries what
 LinkedIn shows: the web-search result title when the profile is found,
 replaced by the profile's current position once the activity check has

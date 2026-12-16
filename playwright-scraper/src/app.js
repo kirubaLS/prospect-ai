@@ -12,11 +12,10 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const logger = require('./logger');
-const { runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, applyProfileFacts, disqualified, personKey, sortRowsByActivity } = require('./jobs');
+const { stampRow, runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, applyProfileFacts, disqualified, personKey, sortRowsByActivity } = require('./jobs');
 const llm = require('./llm');
 const { providersFromEnv } = require('./websearch');
 const { sourceFromEnv } = require('./sources');
-const verify = require('./verify');
 const costs = require('./costs');
 const activity = require('./activity');
 
@@ -25,6 +24,9 @@ const PORT = parseInt(process.env.PORT || '3000', 10);
 const PEOPLE_SOURCE = sourceFromEnv();
 // USD per unit of usage (COST_RATES overrides the estimates in costs.js).
 const COST_RATES = costs.ratesFromEnv();
+// Also accept people whose title is not listed but reads as the same function
+// and seniority as a priority group (ROLE_MATCHING=0 keeps to listed titles only).
+const ROLE_MATCHING = process.env.ROLE_MATCHING !== '0';
 // Web research for companies the people source leaves short: at most this many
 // search queries per company (0 turns it off).
 const RESEARCH_MAX_SEARCHES = Math.max(0, parseInt(process.env.RESEARCH_MAX_SEARCHES ?? '3', 10) || 0);
@@ -437,7 +439,7 @@ function startJob({ owner, fileBuffer, filename, project = null, geography, icp,
     paramsText: { geography, icp },
     pools: {}, // company key -> Apollo matches not yet looked at (auto mode)
     expansions: {}, // company key -> [{ priority, added: [...designations] }]
-    params: { llm: LLM, locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), searchProviders: SEARCH_PROVIDERS.map((p) => ({ ...p })), research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
+    params: { llm: LLM, locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), searchProviders: SEARCH_PROVIDERS.map((p) => ({ ...p })), roleMatching: ROLE_MATCHING, research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
     status: 'queued',
     queuedAt: new Date().toISOString(),
     startedAt: null,
@@ -705,7 +707,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (m[2] === 'rows') {
       const from = Math.max(0, parseInt(url.searchParams.get('from') || '0', 10) || 0);
-      return send(200, { total: job.rows.length, from, rows: job.rows.slice(from, from + 500).map((r) => { verify.stamp(r); if (r.usage) r.cost = costs.costOf(r.usage, COST_RATES).total; return r; }) });
+      return send(200, { total: job.rows.length, from, rows: job.rows.slice(from, from + 500).map((r) => { stampRow(r); if (r.usage) r.cost = costs.costOf(r.usage, COST_RATES).total; return r; }) });
     }
     if (m[2] === 'download') {
       const f = url.searchParams.get('format');

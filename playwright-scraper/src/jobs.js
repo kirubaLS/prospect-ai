@@ -9,6 +9,8 @@ const fields = require('./fields');
 const verify = require('./verify');
 const costs = require('./costs');
 const research = require('./research');
+const fit = require('./fit');
+const roles = require('./roles');
 const websearch = require('./websearch');
 const llm = require('./llm');
 const { nameFromLinkedInUrl, parseCompaniesFile } = require('./files');
@@ -141,6 +143,13 @@ function excludedTitle(title, patterns = []) {
   return !patterns.some((p) => String(p).toLowerCase().replace(/[^a-z ]/g, '').includes(word));
 }
 
+// How a title fits one priority group: exact (a listed designation), role
+// (same function and seniority as the group, see fit.js) or none.
+// group: { titles, role?, label? }
+function fitOf(title, group, employees) {
+  return fit.score(title, group, { exact: titleMatches, excluded: excludedTitle, employees });
+}
+
 function sanitize(p, org, tier, icpHit) {
   // Explicitly whitelist fields: never emails, phones, or anything else.
   return {
@@ -197,6 +206,8 @@ async function searchCandidates(src, org, params, opts = {}) {
       for (let i = 0; i < params.priorities.length && out.length < limit; i++) {
         let group = params.priorities[i];
         const tier = { label: `Priority ${i + 1}`, priority: i + 1 };
+        // The role is read from the designations the user typed, not from AI variants.
+        const role = params.roleMatching ? fit.roleOf(params.priorities[i], tier.label) : null;
         if (!includeSimilar && opts.llm && opts.llm.configured) {
           const ex = await llm.expandTitles({ company: org.name, industry: org.industry, titles: group, priority: i + 1 }, opts.llm, { fetchImpl: opts.fetchImpl, counter: opts.ledger });
           if (ex.added.length) { expansions.push({ priority: i + 1, added: ex.added }); logger.info(`    ${tier.label}: AI added ${ex.added.length} designation variants (${ex.added.slice(0, 5).join(', ')}${ex.added.length > 5 ? ', ...' : ''})`); }
@@ -206,13 +217,18 @@ async function searchCandidates(src, org, params, opts = {}) {
         const { people, total } = await source.searchPeople(org, { titles: group, locations: params.locations, perPage, includeSimilar }, opts);
         logger.info(`    ${tier.label}${includeSimilar ? ' (similar)' : ''}: ${people.length} returned (${total} in Apollo)`);
         const fresh = people.filter((p) => p.name && !seen.has(keyOf(p)));
-        const exact = fresh.filter((p) => titleMatches(p.title, group) && !excludedTitle(p.title, group)).sort((a, b) => (SENIORITY_RANK[a.seniority] ?? 9) - (SENIORITY_RANK[b.seniority] ?? 9));
-        for (const p of exact) {
+        // Listed designations first; on the wider pass, also people whose title
+        // is not listed but reads as the same role (function + seniority).
+        const judged = fresh.map((p) => ({ p, f: fitOf(p.title, { titles: group, role, label: tier.label }, org.employees) }));
+        const usable = judged.filter(({ f }) => f.kind === 'exact' || (includeSimilar && f.kind === 'role'))
+          .sort((a, b) => b.f.fit - a.f.fit || (SENIORITY_RANK[a.p.seniority] ?? 9) - (SENIORITY_RANK[b.p.seniority] ?? 9));
+        for (const { p, f } of usable) {
           if (out.length >= limit) break;
           seen.add(keyOf(p));
-          out.push({ ...sanitize(p, org, tier, true), match: tier.label, searchTitles: group });
+          out.push({ ...sanitize(p, org, tier, true), match: tier.label, searchTitles: group, icpLabel: tier.label, priority: tier.priority, ...(role ? { icpRole: role } : {}), ...(f.kind === 'role' ? { roleMatch: true } : {}) });
         }
-        for (const p of fresh) if (!seen.has(keyOf(p)) && !titleMatches(p.title, group)) seen.add(keyOf(p)); // unlisted titles are never used
+        // Titles that fit neither way are never used; a role fit waits for the wider pass.
+        for (const { p, f } of judged) if (!seen.has(keyOf(p)) && f.kind === 'none') seen.add(keyOf(p));
       }
     }
   } else {
@@ -236,6 +252,12 @@ async function searchCandidates(src, org, params, opts = {}) {
       }
     }
   }
+  // With role matching the reserve stays in priority order: a role fit for
+  // Priority 1 comes before a listed designation of Priority 2.
+  if (params.roleMatching && params.priorities && params.priorities.length) {
+    const at = new Map(out.map((p, i) => [p, i]));
+    out.sort((a, b) => (a.priority || 99) - (b.priority || 99) || Number(!!a.roleMatch) - Number(!!b.roleMatch) || at.get(a) - at.get(b));
+  }
   // ---- Capped web research for the shortfall ----
   // When the people source leaves the company short, look for more people
   // on the web. Only results that themselves show the profile, the
@@ -245,7 +267,7 @@ async function searchCandidates(src, org, params, opts = {}) {
   let researched = null;
   if (params.research && providers.length && out.length < want) {
     const groups = params.priorities && params.priorities.length
-      ? params.priorities.map((g, i) => ({ label: `Priority ${i + 1}`, priority: i + 1, titles: expanded[i + 1] || g }))
+      ? params.priorities.map((g, i) => ({ label: `Priority ${i + 1}`, priority: i + 1, titles: expanded[i + 1] || g, role: params.roleMatching ? fit.roleOf(g, `Priority ${i + 1}`) : null }))
       : [{ label: 'ICP titles', titles: expandKeywords(params.icpKeywords || []) }].filter((g) => g.titles.length);
     const first = (s) => String(s || '').trim().split(/\s+/)[0].toLowerCase();
     // Already a candidate: same profile, or same first name with a surname that fits the source's mask.
@@ -258,7 +280,7 @@ async function searchCandidates(src, org, params, opts = {}) {
     try {
       researched = await research.findPeople(org, groups, {
         providers, limit: want - out.length, maxSearches: params.researchMaxSearches || 3, locations: params.locations,
-        matches: (title, titles) => titleMatches(title, titles) && !excludedTitle(title, titles),
+        matches: (title, titles) => fitOf(title, groups.find((g) => g.titles === titles) || { titles }, org.employees).kind !== 'none',
         isKnown, counter: opts.ledger, fetchImpl: opts.fetchImpl
       });
     } catch (err) {
@@ -275,7 +297,8 @@ async function searchCandidates(src, org, params, opts = {}) {
           title: p.title, apolloTitle: '', titleSource: 'LinkedIn (web search)', checkedAt: p.evidence[0].date,
           employerCheck: 'Employer shown on LinkedIn search result', seniority: '', seniorityKey: '', function: '',
           profileUrl: p.profileUrl, location: p.location, company: org.name, match: p.group, tier: p.group, searchTitles: p.searchTitles,
-          resolvedBy: p.provider, foundBy: 'web research', evidence: p.evidence,
+          resolvedBy: p.provider, foundBy: 'web research', evidence: p.evidence, icpLabel: p.group,
+          ...((groups.find((g) => g.label === p.group) || {}).role ? { icpRole: groups.find((g) => g.label === p.group).role } : {}),
           fieldSources: { profileUrl: p.provider, name: p.provider },
           note: p.location ? 'found by web research' : 'found by web research; location not shown in the search result'
         });
@@ -297,7 +320,7 @@ function verifyTitle(p, seen, source) {
   if (p.apolloTitle == null) p.apolloTitle = p.title || '';
   if (!t) return true;
   const titles = p.searchTitles || [];
-  if (titles.length && (!titleMatches(t, titles) || excludedTitle(t, titles))) {
+  if (titles.length && fitOf(t, { titles, role: p.icpRole, label: p.icpLabel }, p.employees).kind === 'none') {
     p.rejected = `${source} shows "${t}", which is not one of the designations searched (Apollo listed "${p.apolloTitle}")`;
     return false;
   }
@@ -618,7 +641,7 @@ function sortRowsByActivity(rows) {
 // the profile (no data API has it). Company Status / Note explain rows
 // with nothing found. Nothing else, and never emails or phone numbers.
 const OUTPUT_COLUMNS = [
-  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Verification', 'verification'], ['Verification Note', 'verificationNote'], ['Evidence', 'evidenceText'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
+  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['ICP Fit', 'icpFit'], ['Fit Reason', 'fitReason'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Verification', 'verification'], ['Verification Note', 'verificationNote'], ['Evidence', 'evidenceText'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
   ['LinkedIn URL', 'profileUrl'], ['Activity', 'activity'], ['Activity Proof', 'activityProof'], ['Activity Note', 'activityReason'], ['Last Activity', 'activityDate'], ['Connections', 'connections'], ['Followers', 'followers'],
   ['Note', 'note'], ['Company Website', 'companyWebsite'], ['Company LinkedIn URL', 'companyUrl']
 ];
@@ -633,7 +656,20 @@ function csvEscape(v) {
 function evidenceText(r) {
   return (r.evidence || []).map((e) => `"${e.quote}" - ${e.url} (${e.provider}, ${e.date}; shows ${e.claims.join(', ')})`).join(' | ');
 }
-const stamped = (rows) => rows.map((r) => { verify.stamp(r); r.evidenceText = evidenceText(r); return r; });
+// Derived columns, computed from the row each time it is shown or exported:
+// verification state, ICP fit with its reason, and the evidence text.
+function stampRow(r) {
+  verify.stamp(r);
+  r.evidenceText = evidenceText(r);
+  r.icpFit = ''; r.fitReason = '';
+  if (verify.isPerson(r) && r.title && (r.searchTitles || []).length) {
+    const f = fitOf(r.title, { titles: r.searchTitles, role: r.icpRole, label: r.icpLabel || r.match }, r.employees);
+    r.icpFit = f.fit;
+    r.fitReason = f.kind === 'exact' ? `${f.reason}; reads as ${roles.describe(roles.read(r.title))}` : f.reason;
+  }
+  return r;
+}
+const stamped = (rows) => rows.map(stampRow);
 
 function toCsv(rows) {
   rows = stamped(rows);
@@ -674,4 +710,4 @@ function exportRows(rows, format) {
   return { buffer: Buffer.from(toCsv(rows), 'utf8'), contentType: 'text/csv; charset=utf-8', extension: 'csv' };
 }
 
-module.exports = { runJob, searchCandidates, resolvePeople, verifyTitle, applyProfileFacts, disqualified, personKey, companyRow, sortRowsByActivity, toTsv, titleMatches, excludedTitle, toCsv, toXlsx, exportRows, industryMatches, parseGeography, parseIcp, expandKeywords, findPeople, GEO_ALIASES, OUTPUT_COLUMNS };
+module.exports = { stampRow, fitOf, runJob, searchCandidates, resolvePeople, verifyTitle, applyProfileFacts, disqualified, personKey, companyRow, sortRowsByActivity, toTsv, titleMatches, excludedTitle, toCsv, toXlsx, exportRows, industryMatches, parseGeography, parseIcp, expandKeywords, findPeople, GEO_ALIASES, OUTPUT_COLUMNS };

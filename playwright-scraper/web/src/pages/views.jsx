@@ -11,7 +11,7 @@ export function VerifyTag({ r }) {
 
 // Where the designation came from: LinkedIn (verified) or Apollo only.
 export function TitleTag({ r }) {
-  return <><SourceTag r={r} /><VerifyTag r={r} /></>;
+  return <><SourceTag r={r} /><VerifyTag r={r} />{r.icpFit !== '' && r.icpFit != null && <span className={'tag ' + (r.icpFit >= 100 ? 'ok' : 'muted')} title={r.fitReason || ''}>ICP {r.icpFit}{r.roleMatch ? ' · role match' : ''}</span>}</>;
 }
 function SourceTag({ r }) {
   if (r.leftCompany) return <span className="tag bad" title={r.leftCompany}>LEFT COMPANY</span>;

@@ -6,6 +6,8 @@ const XLSX = require('xlsx');
 const logger = require('./logger');
 const sources = require('./sources');
 const fields = require('./fields');
+const verify = require('./verify');
+const costs = require('./costs');
 const websearch = require('./websearch');
 const llm = require('./llm');
 const { nameFromLinkedInUrl, parseCompaniesFile } = require('./files');
@@ -262,8 +264,10 @@ function verifyTitle(p, seen, source) {
 // Writes what one profile check found onto the row: the activity label, the
 // date checked, whether the person is still at the company, and the
 // designation the profile shows. Used by every path that checks a profile.
-function applyProfileFacts(row, a) {
+function applyProfileFacts(row, a, ledger = null) {
   if (!a) return;
+  // every actor run of this check is spend on this person and on the job
+  if (a.checked && a.checked.length) costs.add([ledger, (row.usage = row.usage || {})], 'actorRuns', a.checked.length);
   row.activity = a.label; row.activityReason = a.reason; row.activityProof = a.proof; row.activityDate = a.lastActivity; row.connections = a.connections ?? ''; row.followers = a.followers ?? ''; row.activityCounts = a.counts;
   const addNote = (t) => { if (!String(row.note || '').includes(t)) row.note = [row.note, t].filter(Boolean).join('; '); };
   if (a.checkedAt) row.checkedAt = a.checkedAt;
@@ -302,6 +306,8 @@ function enrichStep(source, opts) {
     async run(people) {
       const { people: full, requested, enriched } = await source.enrichPeople(people, opts);
       logger.info(`    enrichment: ${enriched}/${requested} filled in`);
+      // one credit for each person the enrichment actually completed
+      full.forEach((p, i) => { const was = people[i]; if (fields.missing(was, RESOLVE_FIELDS).length && (p.profileUrl !== was.profileUrl || p.nameMasked !== was.nameMasked)) { p.usage = { ...(was.usage || {}) }; costs.add(p.usage, 'enrichCredits'); } });
       return full.map((p) => ({ ...p, seniority: SENIORITY_LABEL[p.seniority] || p.seniority || '', function: p.function || (p.departments || []).join(', '), resolvedBy: p.profileUrl && !p.nameMasked ? source.name : p.resolvedBy }));
     }
   };
@@ -323,10 +329,12 @@ function webSearchStep(org, params, opts) {
           const hit = await websearch.findProfile(
             { apolloId: p.apolloId, firstName: p.firstName, lastMasked: p.lastMasked, title: p.title, company: p.apolloOrgName || p.company || org.name },
             providers,
-            { ...opts, gl: websearch.countryCode(params.locations), counter: opts.ledger }
+            { ...opts, gl: websearch.countryCode(params.locations), counter: [opts.ledger, (p.usage = p.usage || {})] }
           );
           if (hit) {
             found++;
+            // scoreResult only accepts a result that shows the employer
+            if (!p.employerCheck) p.employerCheck = 'Employer shown on LinkedIn search result';
             p.name = hit.fullName || p.name;
             p.nameMasked = false;
             p.profileUrl = hit.profileUrl;
@@ -562,7 +570,7 @@ function sortRowsByActivity(rows) {
 // the profile (no data API has it). Company Status / Note explain rows
 // with nothing found. Nothing else, and never emails or phone numbers.
 const OUTPUT_COLUMNS = [
-  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
+  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Verification', 'verification'], ['Verification Note', 'verificationNote'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
   ['LinkedIn URL', 'profileUrl'], ['Activity', 'activity'], ['Activity Proof', 'activityProof'], ['Activity Note', 'activityReason'], ['Last Activity', 'activityDate'], ['Connections', 'connections'], ['Followers', 'followers'],
   ['Note', 'note'], ['Company Website', 'companyWebsite'], ['Company LinkedIn URL', 'companyUrl']
 ];
@@ -572,7 +580,11 @@ function csvEscape(v) {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+// Verification state is derived from the row at write time, so an export is never stale.
+const stamped = (rows) => rows.map((r) => verify.stamp(r));
+
 function toCsv(rows) {
+  rows = stamped(rows);
   const lines = [OUTPUT_COLUMNS.map(([h]) => csvEscape(h)).join(',')];
   for (const r of rows) lines.push(OUTPUT_COLUMNS.map(([, k]) => csvEscape(k === '_manual' ? '' : r[k])).join(','));
   return lines.join('\r\n') + '\r\n';
@@ -581,6 +593,7 @@ function toCsv(rows) {
 // Same columns as the CSV, as an .xlsx workbook (sheet "Prospects") so the
 // output can be handed over as Excel without a conversion step.
 function toXlsx(rows) {
+  rows = stamped(rows);
   const headers = OUTPUT_COLUMNS.map(([h]) => h);
   const data = rows.map((r) => Object.fromEntries(OUTPUT_COLUMNS.map(([h, k]) => [h, k === '_manual' ? '' : r[k] == null ? '' : r[k]])));
   const sheet = XLSX.utils.json_to_sheet(data, { header: headers });
@@ -594,6 +607,7 @@ function toXlsx(rows) {
 // Tab-separated, no quoting (tabs/newlines inside a cell become spaces):
 // pastes straight into a spreadsheet, one cell per column.
 function toTsv(rows) {
+  rows = stamped(rows);
   const cell = (v) => String(v ?? '').replace(/[\t\r\n]+/g, ' ');
   const lines = [OUTPUT_COLUMNS.map(([h]) => h).join('\t')];
   for (const r of rows) lines.push(OUTPUT_COLUMNS.map(([, k]) => cell(k === '_manual' ? '' : r[k])).join('\t'));

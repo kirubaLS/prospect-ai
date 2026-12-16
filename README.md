@@ -71,6 +71,31 @@ names no employer is left as is. "Employer Check" in the export says what
 was found, and "Verified On" carries the date the designation was last seen
 on LinkedIn (web-search result or profile).
 
+**Every person row has a verification state** ("Verification" and
+"Verification Note" in the export, a tag on the page):
+
+- **Verified** - the LinkedIn profile was read in the last 90 days and shows
+  a current position at this company with an in-ICP designation.
+- **Likely** - a LinkedIn search result showed the designation and the
+  employer, but the profile was not read (or the read is older than 90 days).
+- **Unverified** - the designation or employer comes only from the database,
+  or there is no LinkedIn URL / full name.
+- **Rejected** - the person has left the company or is outside the ICP.
+
+Verified needs the activity check, because that is the step that reads the
+profile. The state is derived from the row each time it is shown or
+exported.
+
+**Cost per verified person.** The job counts what it spends in units (web
+searches by provider, people-source credits, profile/activity actor runs,
+AI calls), on the job as a whole and on each person. The page shows the
+estimated spend and the spend per verified person: all spend, including on
+people who were examined and dropped, divided by the Verified rows. Unit
+prices are estimates in `playwright-scraper/src/costs.js`; set `COST_RATES`
+(JSON, USD per unit) to your real prices, for example
+`{"webSearch":{"serper":0.0003},"enrichCredit":0.02,"actorRun":0.004}`.
+Cost is shown on the page only and is never written to the export.
+
 **Designations are never invented.** The Designation column carries what
 LinkedIn shows: the web-search result title when the profile is found,
 replaced by the profile's current position once the activity check has

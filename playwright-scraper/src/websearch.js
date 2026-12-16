@@ -38,7 +38,13 @@ function providersFromEnv(env = process.env) {
 // Normalised {title, url, snippet} list from either provider.
 async function webSearch(provider, q, opts = {}) {
   const { fetchImpl = fetch } = opts;
-  if (opts.counter) opts.counter.webSearches = (opts.counter.webSearches || 0) + 1;
+  // counter: one tally or several (the job ledger and the person's own usage)
+  for (const c of [].concat(opts.counter || [])) {
+    if (!c) continue;
+    c.webSearches = (c.webSearches || 0) + 1;
+    c.webSearchesBy = c.webSearchesBy || {};
+    c.webSearchesBy[provider.name] = (c.webSearchesBy[provider.name] || 0) + 1;
+  }
   await pace();
   let url;
   let init = { headers: { Accept: 'application/json' } };

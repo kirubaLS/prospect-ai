@@ -18,7 +18,8 @@ export function RunHeader({ job, run }) {
   const p = job.progress || {}, a = job.activity, ap = (a && a.progress) || {};
   const scheme = (job.params && job.params.activityScheme) || 'standard'; const legend = LEGENDS[scheme] || LEGENDS.standard;
   const line = job.status === 'automating' ? `Automation · ${(job.auto && job.auto.stage) || ''}${ap.current ? ' · ' + ap.current : ''}` : job.status === 'queued' ? `Queued — ${job.ahead} ahead of you` : job.status === 'running' ? (p.current ? 'Working on: ' + p.current : 'Starting…') : job.error ? 'Failed: ' + job.error : `Finished ${job.finishedAt ? new Date(job.finishedAt).toLocaleString() : ''}`;
-  const credits = p.apollo ? ` · Apollo credits ≈ ${p.apollo.estimatedCredits} · web searches ${p.apollo.webSearches || 0}` : '';
+  const c = job.cost;
+  const credits = (p.apollo ? ` · Apollo credits ≈ ${p.apollo.estimatedCredits} · web searches ${p.apollo.webSearches || 0}` : '') + (c && c.total ? ` · est. cost $${c.total.toFixed(2)}${c.perVerified != null ? ` ($${c.perVerified.toFixed(3)} per verified person)` : ''}` : '') + (c && c.states ? ` · ${c.states.verified} verified, ${c.states.likely} likely, ${c.states.unverified} unverified` : '');
   return (
     <div className="res-head">
       <div className="bar"><i style={{ width: p.total ? Math.round((p.done / p.total) * 100) + '%' : 0 }} /></div>

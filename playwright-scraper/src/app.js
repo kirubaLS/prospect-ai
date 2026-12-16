@@ -16,11 +16,15 @@ const { runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople,
 const llm = require('./llm');
 const { providersFromEnv } = require('./websearch');
 const { sourceFromEnv } = require('./sources');
+const verify = require('./verify');
+const costs = require('./costs');
 const activity = require('./activity');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 // The people-data source every job uses (PEOPLE_SOURCE, default apollo); null when its key is missing.
 const PEOPLE_SOURCE = sourceFromEnv();
+// USD per unit of usage (COST_RATES overrides the estimates in costs.js).
+const COST_RATES = costs.ratesFromEnv();
 const PROJECTS_DIR = process.env.PROJECTS_DIR || path.resolve(__dirname, '..', '..', 'projects');
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_JOBS_KEPT = 20;
@@ -135,7 +139,7 @@ const sameCompanyAs = (row) => (r) => r.company === row.company && r.companyWebs
 
 function applyActivityResult(job, row, a) {
   if (!a) return;
-  applyProfileFacts(row, a);
+  applyProfileFacts(row, a, (job.progress && job.progress.apollo) || null);
   const prog = (job.activity && job.activity.progress) || null;
   if (prog && a.label) { prog.total = (prog.total || 0) + 1; prog.done = (prog.done || 0) + 1; const k = String(a.label).toLowerCase(); if (k in prog) prog[k]++; }
 }
@@ -393,6 +397,8 @@ function publicJob(j) {
     startedAt: j.startedAt,
     finishedAt: j.finishedAt,
     progress: j.progress,
+    // estimated spend so far and how the rows stand (Verified / Likely / Unverified / Rejected)
+    cost: costs.summarize((j.progress && j.progress.apollo) || null, j.rows, COST_RATES),
     error: j.error || null,
     rows: j.rows.length
   };
@@ -653,7 +659,7 @@ const server = http.createServer(async (req, res) => {
         const merge = (st) => ({ ...base, ...st, total: base.total, done: base.done + (st.done || 0), high: base.high + (st.high || 0), medium: base.medium + (st.medium || 0), low: base.low + (st.low || 0), unknown: base.unknown + (st.unknown || 0) });
         activity.runActivityCheck(APIFY, people, { onProgress: (st) => { job.activity.progress = merge(st); }, shouldStop: () => job.activity.stopRequested, scheme: job.params.activityScheme, maxItems: job.params.activityMaxItems })
           .then(async ({ results, state }) => {
-            people.forEach((r, i) => applyProfileFacts(r, results[i]));
+            people.forEach((r, i) => applyProfileFacts(r, results[i], (job.progress && job.progress.apollo) || null));
             job.activity.progress = merge(state);
             if (job.params.activityAutoFill && !job.activity.stopRequested) {
               job.activity.status = 'filling';
@@ -696,7 +702,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (m[2] === 'rows') {
       const from = Math.max(0, parseInt(url.searchParams.get('from') || '0', 10) || 0);
-      return send(200, { total: job.rows.length, from, rows: job.rows.slice(from, from + 500) });
+      return send(200, { total: job.rows.length, from, rows: job.rows.slice(from, from + 500).map((r) => { verify.stamp(r); if (r.usage) r.cost = costs.costOf(r.usage, COST_RATES).total; return r; }) });
     }
     if (m[2] === 'download') {
       const f = url.searchParams.get('format');

@@ -253,7 +253,7 @@ r = a.classify({ activities: [], connections: null, now, profileUrl: pu }); asse
   assert.ok(jobs.disqualified(off));
   // export carries the check date and the employer check
   const csv = jobs.toCsv([moved]);
-  assert.match(csv.split('\r\n')[0], /Designation Source,Verified On,Employer Check,/);
+  assert.match(csv.split('\r\n')[0], /Designation Source,Verified On,Employer Check,Verification,Verification Note,/);
   assert.match(csv, /2026-12-18,Current employer confirmed on LinkedIn profile/);
   console.log('PASS: current employer check and check dates');
 })();

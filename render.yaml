@@ -46,6 +46,11 @@ services:
         sync: false
       - key: GROQ_MODEL
         value: openai/gpt-oss-20b
+      # AI reading of the customer description and of unusual designations (optional).
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: AI_MODEL
+        value: claude-haiku-5-5
       - key: NODE_OPTIONS
         value: "--max-old-space-size=400"
       - key: PROJECTS_DIR

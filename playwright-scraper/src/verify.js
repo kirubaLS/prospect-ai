@@ -59,6 +59,7 @@ function stamp(r, opts) {
   const v = verification(r, opts);
   r.verification = v ? v.state : '';
   r.verificationNote = v ? v.note : '';
+  r.verificationChecks = v ? v.checks : null;
   return r;
 }
 

@@ -475,3 +475,10 @@ Never commit API keys, LinkedIn session cookies, or database passwords to
 this repo. Everything sensitive goes through Render's environment variable
 UI (`sync: false` fields in `render.yaml`) or n8n's own Credentials store,
 never into a tracked file.
+
+### Customer screen
+
+The web page now opens on the customer screen (`web/src/pages/Product.jsx`, styles in `web/src/product.css`):
+a three-step search (describe your customer, add companies, review), live progress, and results
+with search, filters, sorting and a "why this person" panel that shows the fit, what was confirmed
+and the evidence. The older screens are still there under "Team view" at the bottom of the page.

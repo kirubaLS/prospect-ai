@@ -3,6 +3,7 @@ import { api } from './lib/api.js';
 import Composer from './pages/Composer.jsx';
 import Run from './pages/Run.jsx';
 import Wizard from './pages/Wizard.jsx';
+import Product from './pages/Product.jsx';
 import { Pill, useToast, useConfirm, useInterval, useStored, statusKind, statusText, busy } from './components/ui.jsx';
 
 const STEPS = [['Choose the client project', 'Its designations, region and rules are saved.'], ['Paste the companies', 'One per line: website, LinkedIn page or name.'], ['Find prospects', 'We find people, check LinkedIn activity, keep the active ones.'], ['Copy to your sheet', 'Copy for spreadsheet or download Excel.']];
@@ -48,7 +49,10 @@ export default function App() {
 
   const presets = (info && info.presets) || [];
   // Layout: "app" (sidebar + grid/cards/split) or "wizard" (one step at a time).
+  const [ui, setUi] = useStored('ui', (new URLSearchParams(location.search).get('ui')) || 'product');
   const [layout, setLayout] = useStored('layout', (new URLSearchParams(location.search).get('layout')) || 'app');
+  // The customer screen is the default; the older team screens stay behind "Team view".
+  if (ui === 'product') return <Product info={info} presets={presets} jobs={jobs} currentId={currentId} setCurrentId={setCurrentId} refresh={refresh} busyInfo={busyInfo} theme={theme} setTheme={setTheme} onTeamView={() => setUi('team')} />;
   if (layout === 'wizard') return <div style={{ minHeight: '100vh' }}><Wizard presets={presets} info={info} jobs={jobs} currentId={currentId} setCurrentId={setCurrentId} refresh={refresh} onSwitchLayout={() => setLayout('app')} theme={theme} setTheme={setTheme} /></div>;
   const summary = job && job.params ? `${job.params.peoplePerCompany}/company · ${job.params.locations?.length ? job.params.locations.length === 1 ? job.params.locations[0] : job.params.locations.length + ' regions' : 'anywhere'} · ${job.params.priorities ? job.params.priorities.length + ' priority groups' : (job.params.icpKeywords || []).length + ' designations'}${job.params.auto ? ` · automatic ${job.params.candidatePool} → ${job.params.finalTarget}` : ''}` : '';
 
@@ -67,6 +71,7 @@ export default function App() {
           <button className="ghost" onClick={() => setTheme(theme === 'dark' ? 'light' : theme === 'light' ? '' : 'dark')}>◐ Theme: {theme === 'dark' ? 'dark' : theme === 'light' ? 'light' : 'system'}</button>
           <SkinPick />
           <button className="ghost" onClick={() => setLayout('wizard')}>Switch to step-by-step layout</button>
+          <button className="ghost" onClick={() => setUi('product')}>Switch to customer view</button>
         </div>
       </aside>
 

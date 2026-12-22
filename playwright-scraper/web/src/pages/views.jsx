@@ -2,11 +2,22 @@ import { useState } from 'react';
 import { Label, Empty } from '../components/ui.jsx';
 import { prTag, isGood, LEGENDS } from '../lib/icp.js';
 
-// Where the designation came from: LinkedIn (verified) or Apollo only.
+// How far the row has been confirmed: Verified / Likely / Unverified / Rejected.
+export function VerifyTag({ r }) {
+  if (!r.verification) return null;
+  const cls = r.verification === 'Verified' ? 'ok' : r.verification === 'Rejected' ? 'bad' : 'muted';
+  return <span className={'tag ' + cls} title={r.verificationNote || ''}>{r.verification}{r.cost ? ` · $${r.cost.toFixed(3)}` : ''}</span>;
+}
+
+// Where the designation came from: LinkedIn (verified) or the database only.
 export function TitleTag({ r }) {
+  return <><SourceTag r={r} /><VerifyTag r={r} />{r.icpFit !== '' && r.icpFit != null && <span className={'tag ' + (r.icpFit >= 100 ? 'ok' : 'muted')} title={r.fitReason || ''}>ICP {r.icpFit}{r.roleMatch ? ' · role match' : ''}</span>}</>;
+}
+function SourceTag({ r }) {
+  if (r.leftCompany) return <span className="tag bad" title={r.leftCompany}>LEFT COMPANY</span>;
   if (r.icpMismatch) return <span className="tag bad" title={r.icpMismatch}>NOT ICP</span>;
-  if (!r.titleSource || /^apollo/i.test(r.titleSource)) return r.profileUrl ? <span className="tag muted" title={r.titleSource || 'Apollo designation, not verified on LinkedIn'}>Apollo</span> : null;
-  return <span className="tag ok" title={r.titleSource + (r.apolloTitle && r.apolloTitle !== r.title ? ` (Apollo listed "${r.apolloTitle}")` : '')}>LinkedIn</span>;
+  if (!r.titleSource || /^database/i.test(r.titleSource)) return r.profileUrl ? <span className="tag muted" title={r.titleSource || 'Database designation, not verified on LinkedIn'}>Database</span> : null;
+  return <span className="tag ok" title={r.titleSource + (r.sourceTitle && r.sourceTitle !== r.title ? ` (the database listed "${r.sourceTitle}")` : '')}>LinkedIn</span>;
 }
 
 

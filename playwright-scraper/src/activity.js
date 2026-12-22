@@ -154,26 +154,58 @@ function followersOf(item) {
   for (const sub of ['basic_info', 'basicInfo', 'profile', 'data']) if (item[sub] && typeof item[sub] === 'object') { const v = followersOf(item[sub]); if (v != null) return v; }
   return null;
 }
-// Current job title from a profile-details item: the first experience entry
-// (or a current_* field), only when it names this employer or no employer at
-// all. The headline is free text and is never used as a designation.
-function currentTitleOf(item, company = '') {
-  if (!item || typeof item !== 'object') return '';
+// Current position from a profile-details item, and whether it is still at
+// the employer we are prospecting:
+//   employer 'match'    a current position names this company
+//            'moved'    the current position names a different company
+//            'unknown'  the profile data names no employer (or we have no
+//                       usable company name to compare with)
+// `company` is one name or a list of names for the same company (display
+// name, the name the people source uses, the website's domain label). The
+// headline is free text and is never used as a designation.
+const CO_STOP = ['the', 'and', 'ltd', 'limited', 'pvt', 'private', 'inc', 'llc', 'llp', 'group', 'company', 'com', 'www', 'org', 'net'];
+function currentPositionOf(item, company = '') {
+  const none = { title: '', company: '', employer: 'unknown' };
+  if (!item || typeof item !== 'object') return none;
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  const words = norm(company).split(' ').filter((w) => w.length >= 3 && !['the', 'and', 'ltd', 'limited', 'pvt', 'private', 'inc', 'llc', 'llp', 'group', 'company'].includes(w));
-  const sameCo = (c) => !words.length || !c || words.some((w) => norm(c).includes(w));
+  const names = (Array.isArray(company) ? company : [company]).map(norm).filter(Boolean);
+  const words = [...new Set(names.flatMap((n) => n.split(' ')).filter((w) => w.length >= 3 && !CO_STOP.includes(w)))];
+  // "Tata Consultancy Services" is also written "TCS" on profiles.
+  const initials = (n) => n.split(' ').filter((w) => !CO_STOP.includes(w)).map((w) => w[0]).join('');
+  const acronyms = names.map(initials).filter((a) => a.length >= 3);
+  const verdict = (c) => {
+    const n = norm(c);
+    if (!words.length || !n) return 'unknown';
+    if (words.some((w) => n.includes(w))) return 'match';
+    if (acronyms.includes(n.replace(/ /g, '')) || names.some((x) => x.replace(/ /g, '') === initials(n) && initials(n).length >= 3)) return 'match';
+    return 'moved';
+  };
+  const coOf = (e) => { const c = e && (e.company || e.company_name || e.companyName || e.organization); return String((c && typeof c === 'object' ? c.name : c) || '').trim(); };
   const pick = (e) => e && typeof e === 'object' ? String(e.title || e.position || e.role || e.job_title || '').trim() : '';
   for (const list of [item.experience, item.experiences, item.positions, item.basic_info && item.basic_info.experience]) {
     if (!Array.isArray(list) || !list.length) continue;
-    const cur = list.find((e) => e && (e.is_current || e.current || /present/i.test(String(e.end_date || e.duration || '')) || e.end_date == null)) || list[0];
-    const t = pick(cur);
-    if (t && sameCo(cur.company || cur.company_name || cur.companyName || cur.organization)) return t;
-    return '';
+    // Several positions can be current at once (a board seat next to the main
+    // job): the person is still here if any of them is at this company.
+    const explicit = list.filter((e) => e && (e.is_current || e.current || /present/i.test(String(e.end_date || e.duration || ''))));
+    const current = explicit.length ? explicit : [list.find((e) => e && e.end_date == null) || list[0]];
+    const here = current.find((e) => verdict(coOf(e)) === 'match');
+    if (here) return { title: pick(here), company: coOf(here), employer: 'match' };
+    const cur = current.find((e) => coOf(e)) || current[0];
+    return { title: pick(cur), company: coOf(cur), employer: verdict(coOf(cur)) };
   }
   const bi = item.basic_info || item.basicInfo || item;
-  for (const k of ['current_title', 'currentTitle', 'current_position', 'job_title', 'position']) if (bi[k] && typeof bi[k] === 'string') return bi[k].trim();
-  if (bi.current_company && typeof bi.current_company === 'object' && bi.current_company.title && sameCo(bi.current_company.name)) return String(bi.current_company.title).trim();
-  return '';
+  const cc = bi.current_company;
+  const ccName = String((cc && typeof cc === 'object' ? cc.name : cc) || '').trim();
+  let title = '';
+  for (const k of ['current_title', 'currentTitle', 'current_position', 'job_title', 'position']) if (bi[k] && typeof bi[k] === 'string') { title = bi[k].trim(); break; }
+  if (!title && cc && typeof cc === 'object' && cc.title) title = String(cc.title).trim();
+  return { title, company: ccName, employer: verdict(ccName) };
+}
+// The designation to write out: the current title, unless the profile shows
+// the person now works somewhere else.
+function currentTitleOf(item, company = '') {
+  const pos = currentPositionOf(item, company);
+  return pos.employer === 'moved' ? '' : pos.title;
 }
 function toCount(v) {
   if (typeof v === 'number') return v;
@@ -312,7 +344,22 @@ async function checkPerson(cfg, person, opts = {}) {
   const info = profile && profile.length ? profile[0] : null;
   const connections = info ? connectionsOf(info) : null;
   const followers = info ? followersOf(info) : null;
-  const currentTitle = info ? currentTitleOf(info, person.company) : '';
+  // Every name this company goes by, so a profile that writes it differently is not read as a move.
+  const domainLabel = String(person.apolloDomain || person.companyWebsite || '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').split(/[/.]/)[0];
+  const position = info ? currentPositionOf(info, [person.company, person.apolloOrgName, person.apolloOrg, domainLabel].filter(Boolean)) : { title: '', company: '', employer: 'unknown' };
+  const currentTitle = position.employer === 'moved' ? '' : position.title;
+  // What the profile check adds to any result: when it was done and what it showed about the job.
+  const stamp = (result) => {
+    result.followers = followers;
+    result.currentTitle = currentTitle;
+    result.employer = info ? position.employer : '';
+    result.currentCompany = position.company;
+    if (position.employer === 'moved') result.movedTitle = position.title;
+    result.checkedAt = info ? fmtDate(opts.now || Date.now()) : '';
+    result.checked = checked;
+    if (errors.length) result.errors = errors;
+    return result;
+  };
   const profileErr = errors.filter((e) => e.startsWith('profile:')).pop();
   const connectionsNote = connections != null ? '' : profileErr ? `profile actor failed: ${profileErr.slice(9, 120)}` : !info ? 'profile actor returned no data for this URL' : 'no connection count in the profile data';
   const bi = (info && (info.basic_info || info.basicInfo)) || info || {};
@@ -323,10 +370,7 @@ async function checkPerson(cfg, person, opts = {}) {
 
   const finish = (activities) => {
     const result = classify({ activities, connections, connectionsNote, now: opts.now, profileUrl: person.profileUrl });
-    result.followers = followers;
-    result.currentTitle = currentTitle;
-    result.checked = checked;
-    if (errors.length) result.errors = errors;
+    stamp(result);
     if (errors.length === checked.length && !activities.length && connections == null) { result.label = ''; result.reason = 'check failed: ' + errors.join('; '); }
     return result;
   };
@@ -337,10 +381,7 @@ async function checkPerson(cfg, person, opts = {}) {
     const activities = [...summarizePosts(po, self), ...summarizeComments(co), ...summarizeReactions(re)];
     const dataOk = [po, co, re].some((x) => x !== null);
     const result = classifyYard({ activities, connections, now: opts.now, profileUrl: person.profileUrl, dataOk });
-    result.followers = followers; result.currentTitle = currentTitle;
-    result.checked = checked;
-    if (errors.length) result.errors = errors;
-    return result;
+    return stamp(result);
   }
 
   if (cfg.scheme === 'sharp') {
@@ -352,9 +393,7 @@ async function checkPerson(cfg, person, opts = {}) {
     if (!hit(acts)) { co = await run('comments'); acts = [...acts, ...summarizeComments(co)]; ok = ok || co !== null; }
     if (!hit(acts)) { re = await run('reactions'); acts = [...acts, ...summarizeReactions(re)]; ok = ok || re !== null; }
     const result = classifySharp({ activities: acts, connections, connectionsNote, now: opts.now, profileUrl: person.profileUrl, dataOk: ok });
-    result.followers = followers; result.currentTitle = currentTitle; result.checked = checked;
-    if (errors.length) result.errors = errors;
-    return result;
+    return stamp(result);
   }
 
   // Stop at the first actor that shows activity inside the window; older
@@ -396,5 +435,5 @@ async function runActivityCheck(baseCfg, people, { onProgress = () => {}, should
   return { results, state };
 }
 
-module.exports = { currentTitleOf,
+module.exports = { currentTitleOf, currentPositionOf,
   isSelf, classifySharp, SHARP_DAYS, configFromEnv, usernameOf, activityPage, runActor, classify, classifyYard, checkPerson, runActivityCheck, summarizePosts, summarizeComments, summarizeReactions, connectionsOf, followersOf, tsOf, WINDOW_DAYS };

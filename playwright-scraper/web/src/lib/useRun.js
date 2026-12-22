@@ -33,7 +33,7 @@ export function useRun(job, refresh) {
 
   async function act(fn, okMsg) { setWorking(true); try { const r = await fn(); if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, 'ok'); } catch (e) { toast(e.message, 'err'); } finally { setWorking(false); await load(); refresh(); } }
   async function removeOne(r, replace) {
-    const ok = await confirm({ title: replace ? `Replace ${r.name}?` : `Delete ${r.name}?`, body: replace ? 'Removes this person and fetches the next matching person for the company (0 Apollo credits).' : 'Removes this person for good. No replacement is searched.', ok: replace ? 'Replace' : 'Delete', danger: !replace });
+    const ok = await confirm({ title: replace ? `Replace ${r.name}?` : `Delete ${r.name}?`, body: replace ? 'Removes this person and fetches the next matching person for the company (0 credits).' : 'Removes this person for good. No replacement is searched.', ok: replace ? 'Replace' : 'Delete', danger: !replace });
     if (!ok) return;
     await act(() => api.removeRow(job.id, rows.indexOf(r), r.name, replace), (d) => d.message);
   }

@@ -3,6 +3,8 @@ import { api } from './lib/api.js';
 import Composer from './pages/Composer.jsx';
 import Run from './pages/Run.jsx';
 import Wizard from './pages/Wizard.jsx';
+import Product from './pages/Product.jsx';
+import Landing from './pages/Landing.jsx';
 import { Pill, useToast, useConfirm, useInterval, useStored, statusKind, statusText, busy } from './components/ui.jsx';
 
 const STEPS = [['Choose the client project', 'Its designations, region and rules are saved.'], ['Paste the companies', 'One per line: website, LinkedIn page or name.'], ['Find prospects', 'We find people, check LinkedIn activity, keep the active ones.'], ['Copy to your sheet', 'Copy for spreadsheet or download Excel.']];
@@ -48,7 +50,11 @@ export default function App() {
 
   const presets = (info && info.presets) || [];
   // Layout: "app" (sidebar + grid/cards/split) or "wizard" (one step at a time).
+  const [ui, setUi] = useStored('ui', (new URLSearchParams(location.search).get('ui')) || 'landing');
   const [layout, setLayout] = useStored('layout', (new URLSearchParams(location.search).get('layout')) || 'app');
+  // The customer screen is the default; the older team screens stay behind "Team view".
+  if (ui === 'landing') return <Landing theme={theme} setTheme={setTheme} onStart={() => { history.replaceState(null, '', location.pathname); setUi('product'); window.scrollTo({ top: 0 }); }} />;
+  if (ui === 'product') return <Product onHome={() => { setUi('landing'); window.scrollTo({ top: 0 }); }} info={info} presets={presets} jobs={jobs} currentId={currentId} setCurrentId={setCurrentId} refresh={refresh} busyInfo={busyInfo} theme={theme} setTheme={setTheme} onTeamView={() => setUi('team')} />;
   if (layout === 'wizard') return <div style={{ minHeight: '100vh' }}><Wizard presets={presets} info={info} jobs={jobs} currentId={currentId} setCurrentId={setCurrentId} refresh={refresh} onSwitchLayout={() => setLayout('app')} theme={theme} setTheme={setTheme} /></div>;
   const summary = job && job.params ? `${job.params.peoplePerCompany}/company · ${job.params.locations?.length ? job.params.locations.length === 1 ? job.params.locations[0] : job.params.locations.length + ' regions' : 'anywhere'} · ${job.params.priorities ? job.params.priorities.length + ' priority groups' : (job.params.icpKeywords || []).length + ' designations'}${job.params.auto ? ` · automatic ${job.params.candidatePool} → ${job.params.finalTarget}` : ''}` : '';
 
@@ -62,11 +68,12 @@ export default function App() {
         <div className="side-h">Runs <small>this browser</small></div>
         <div className="runlist">{jobs.length ? jobs.map((j) => <button key={j.id} className={'runitem' + (j.id === currentId ? ' active' : '')} onClick={() => { setCurrentId(j.id); setComposer(false); }}><div><div className="t">{j.label}</div><div className="s">{j.project ? j.project.name + ' · ' : ''}{j.progress.prospects} people · {new Date(j.startedAt || j.queuedAt).toLocaleDateString()}</div></div><Pill kind={statusKind(j.status)} live={busy(j)}>{j.status === 'queued' ? `queued ${j.ahead}` : j.status === 'running' ? 'finding' : j.status === 'automating' ? 'checking' : j.status}</Pill></button>) : <div className="hint" style={{ padding: '6px 9px' }}>No runs yet.</div>}</div>
         <div className="side-foot">
-          {info && !info.apolloKeySet && <Pill kind="bad">Apollo key missing on server</Pill>}
+          {info && !info.sourceReady && <Pill kind="bad">Data source not set up on server</Pill>}
           {busyInfo && busyInfo.running && !busyInfo.mine && <span>Another user's run is in progress{busyInfo.queued ? ` · ${busyInfo.queued} waiting` : ''}. Yours will queue.</span>}
           <button className="ghost" onClick={() => setTheme(theme === 'dark' ? 'light' : theme === 'light' ? '' : 'dark')}>◐ Theme: {theme === 'dark' ? 'dark' : theme === 'light' ? 'light' : 'system'}</button>
           <SkinPick />
           <button className="ghost" onClick={() => setLayout('wizard')}>Switch to step-by-step layout</button>
+          <button className="ghost" onClick={() => setUi('product')}>Switch to customer view</button>
         </div>
       </aside>
 

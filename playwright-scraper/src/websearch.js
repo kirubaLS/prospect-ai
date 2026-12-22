@@ -38,7 +38,13 @@ function providersFromEnv(env = process.env) {
 // Normalised {title, url, snippet} list from either provider.
 async function webSearch(provider, q, opts = {}) {
   const { fetchImpl = fetch } = opts;
-  if (opts.counter) opts.counter.webSearches = (opts.counter.webSearches || 0) + 1;
+  // counter: one tally or several (the job ledger and the person's own usage)
+  for (const c of [].concat(opts.counter || [])) {
+    if (!c) continue;
+    c.webSearches = (c.webSearches || 0) + 1;
+    c.webSearchesBy = c.webSearchesBy || {};
+    c.webSearchesBy[provider.name] = (c.webSearchesBy[provider.name] || 0) + 1;
+  }
   await pace();
   let url;
   let init = { headers: { Accept: 'application/json' } };
@@ -160,7 +166,7 @@ function scoreResult(r, person) {
   // another company, or someone who has since moved, is not this person.
   if (companyHit === 0) return null;
   score += companyHit * 3 + titleHit * 2;
-  return { score, fullName: parsed.name.trim(), profileUrl: r.url.split('?')[0], location: parseLocation(r.snippet), titleSeen: parsed.title, companySeen: parsed.company, titleHit, companyHit };
+  return { score, fullName: parsed.name.trim(), profileUrl: r.url.split('?')[0], location: parseLocation(r.snippet), titleSeen: parsed.title, companySeen: parsed.company, titleHit, companyHit, quote: stripHtml(r.title).trim() };
 }
 
 // Three queries, strict to loose; the search stops at the first one that
@@ -272,4 +278,47 @@ async function findCompanyDomain(company, providers, opts = {}) {
   return null;
 }
 
-module.exports = { findProfile, findCompanyDomain, providersFromEnv, webSearch, scoreResult, parseTitle, parseLocation, maskedToRegex, buildQuery, buildQueries, countryCode, shortCompany, _cache: cache };
+// "501-1,000 employees" / "10,001+ employees" / "250 employees" -> { min, max }
+function parseEmployees(text) {
+  const n = (s) => parseInt(String(s).replace(/[,.\s]/g, '').replace(/k$/i, '000'), 10);
+  const t = String(text || '');
+  let m;
+  if ((m = /(\d[\d,]*k?)\s*(?:-|\u2013|to)\s*(\d[\d,]*k?)\s*employees/i.exec(t))) return { min: n(m[1]), max: n(m[2]) };
+  if ((m = /(\d[\d,]*k?)\s*\+\s*employees/i.exec(t))) return { min: n(m[1]), max: null };
+  if ((m = /(\d[\d,]*k?)\s*employees/i.exec(t))) return { min: n(m[1]), max: n(m[1]) };
+  return null;
+}
+
+// Headcount of a company as its LinkedIn company page states it in a search
+// result ("Company size: 501-1,000 employees"). One query. Returns
+// { min, max, quote, url, provider } or null when no result shows a size for
+// a page whose title carries the company's name.
+async function findCompanySize(company, providers, opts = {}) {
+  const name = String(company.name || '').trim();
+  if (!name) return null;
+  const key = `size|${name.toLowerCase()}`;
+  if (cache.has(key)) return cache.get(key);
+  const words = significantWords(name).filter((wd) => wd.length >= 3);
+  const q = `"${name}" company size employees site:linkedin.com/company`;
+  for (const provider of providers || []) {
+    if (provider.exhausted) continue;
+    let results;
+    try { results = await webSearch(provider, q, { ...opts, anyDomain: true }); } catch (err) {
+      if (err.quota) { provider.exhausted = true; logger.warn(`${provider.name}: ${err.message} - trying the next provider`); continue; }
+      throw err;
+    }
+    let found = null;
+    for (const r of results) {
+      if (!/linkedin\.com\/company\//i.test(r.url || '')) continue;
+      if (words.length && !words.some((wd) => norm(r.title).includes(wd))) continue;
+      const size = parseEmployees(`${r.snippet || ''} ${r.title || ''}`);
+      if (size) { found = { ...size, quote: String(r.snippet || r.title || '').slice(0, 200), url: r.url, provider: provider.name }; break; }
+    }
+    if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
+    cache.set(key, found);
+    return found;
+  }
+  return null;
+}
+
+module.exports = { findCompanySize, parseEmployees, findProfile, findCompanyDomain, providersFromEnv, webSearch, scoreResult, parseTitle, parseLocation, maskedToRegex, buildQuery, buildQueries, countryCode, shortCompany, _cache: cache };

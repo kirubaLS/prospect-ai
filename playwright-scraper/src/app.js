@@ -12,13 +12,30 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const logger = require('./logger');
-const { runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, verifyTitle, personKey, sortRowsByActivity } = require('./jobs');
+const { stampRow, pickOrder, parseSize, learnTitles, runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, applyProfileFacts, disqualified, personKey, sortRowsByActivity } = require('./jobs');
 const llm = require('./llm');
+const brief = require('./brief');
+const ai = require('./ai');
+const { publicView, resolveMode } = require('./brand');
 const { providersFromEnv } = require('./websearch');
+const { sourceFromEnv } = require('./sources');
+const costs = require('./costs');
 const activity = require('./activity');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
-const APOLLO_API_KEY = process.env.APOLLO_API_KEY || null;
+// The people-data source every job uses (PEOPLE_SOURCE, default apollo); null when its key is missing.
+const PEOPLE_SOURCE = sourceFromEnv();
+// USD per unit of usage (COST_RATES overrides the estimates in costs.js).
+const COST_RATES = costs.ratesFromEnv();
+// Also accept people whose title is not listed but reads as the same function
+// and seniority as a priority group (ROLE_MATCHING=0 keeps to listed titles only).
+const ROLE_MATCHING = process.env.ROLE_MATCHING !== '0';
+// How people are chosen for a company: 'coverage' keeps one of each buying role
+// first (best score first); PICKER=priority keeps them in priority-list order.
+const PICKER = process.env.PICKER === 'priority' ? 'priority' : 'coverage';
+// Web research for companies the people source leaves short: at most this many
+// search queries per company (0 turns it off).
+const RESEARCH_MAX_SEARCHES = Math.max(0, parseInt(process.env.RESEARCH_MAX_SEARCHES ?? '3', 10) || 0);
 const PROJECTS_DIR = process.env.PROJECTS_DIR || path.resolve(__dirname, '..', '..', 'projects');
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_JOBS_KEPT = 20;
@@ -27,6 +44,7 @@ const MAX_PEOPLE_PER_COMPANY = 25;
 const SEARCH_PROVIDERS = providersFromEnv();
 const APIFY = activity.configFromEnv();
 const LLM = llm.configFromEnv(); // Groq designation expansion (optional)
+const AI = ai.configFromEnv(); // main AI model: reads unclear designations and customer descriptions
 const AUTO_MAX_ROUNDS = 10; // pool mode keeps drawing batches until the reserve is empty or this many rounds
 let activityRunning = null; // job id whose activity check is running
 // Render's free tier spins a web service down after 15 idle minutes, which
@@ -57,7 +75,7 @@ function keepAlive(on) {
 
 function sendJson(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(body));
+  res.end(JSON.stringify(publicView(body))); // supplier-named keys and modes never leave the server
 }
 
 function readBody(req) {
@@ -133,15 +151,7 @@ const sameCompanyAs = (row) => (r) => r.company === row.company && r.companyWebs
 
 function applyActivityResult(job, row, a) {
   if (!a) return;
-  row.activity = a.label; row.activityReason = a.reason; row.activityProof = a.proof; row.activityDate = a.lastActivity; row.connections = a.connections ?? ''; row.followers = a.followers ?? ''; row.activityCounts = a.counts;
-  // The profile actor saw the person's current position: that is the
-  // designation written out. Outside the ICP -> flagged, never kept by the
-  // automation (a human sees why on the row).
-  if (a.currentTitle) {
-    const before = row.title;
-    if (verifyTitle(row, a.currentTitle, 'LinkedIn profile')) { delete row.icpMismatch; if (before !== row.title) row.note = [row.note, `designation from the LinkedIn profile (was "${before}")`].filter(Boolean).join('; '); }
-    else { row.icpMismatch = row.rejected; delete row.rejected; row.note = [row.note, `NOT ICP: ${row.icpMismatch}`].filter(Boolean).join('; '); }
-  }
+  applyProfileFacts(row, a, (job.progress && job.progress.apollo) || null);
   const prog = (job.activity && job.activity.progress) || null;
   if (prog && a.label) { prog.total = (prog.total || 0) + 1; prog.done = (prog.done || 0) + 1; const k = String(a.label).toLowerCase(); if (k in prog) prog[k]++; }
 }
@@ -165,12 +175,12 @@ async function nextCandidates(job, key, org, n, exclude) {
       const batch = [];
       while (pool.length && batch.length < n - people.length) { const p = pool.shift(); if (!exclude.has(personKey(p))) batch.push(p); }
       if (!batch.length) break;
-      people.push(...await resolvePeople(APOLLO_API_KEY, org, batch, job.params, opts)); // rejected (non-ICP on LinkedIn) are not returned, so draw again
+      people.push(...await resolvePeople(PEOPLE_SOURCE, org, batch, job.params, opts)); // rejected (non-ICP on LinkedIn) are not returned, so draw again
     }
     logger.info(`Job ${job.id}: ${org.name}: ${people.length} taken from the reserve, ${pool.length} left`);
     return people;
   }
-  return findPeople(APOLLO_API_KEY, org, { ...job.params, peoplePerCompany: n }, opts);
+  return findPeople(PEOPLE_SOURCE, org, { ...job.params, peoplePerCompany: n }, opts);
 }
 
 // Remove job.rows[idx] (remembered so it never comes back) and, unless
@@ -188,10 +198,10 @@ async function removeAndReplace(job, idx, { replace = true, awaitActivity = fals
   if (!replace) { logger.info(`Job ${job.id}: deleted ${row.name} (${row.company}), no replacement`); return { row, replacement: null, message: `${row.name} deleted` }; }
   const exclude = new Set([...job.removed.filter((r) => r.company === row.company).map((r) => r.key), ...job.rows.filter((r) => same(r) && r.name).map(personKey)]);
   const org = { id: row.apolloOrgId || null, domain: row.apolloDomain || null, name: row.company, industry: row.industry || '', employees: row.employees ?? null };
-  if (!org.id && !org.domain) return { row, replacement: null, message: 'removed; cannot search again for this company (no Apollo id or domain on the row)' };
+  if (!org.id && !org.domain) return { row, replacement: null, message: 'removed; cannot search again for this company (no company id or domain on the row)' };
   const people = await nextCandidates(job, companyKey(row), org, 1, exclude);
   const p = people[0] || null;
-  if (!p) { logger.info(`Job ${job.id}: removed ${row.name} (${row.company}); no one left in Apollo`); return { row, replacement: null, message: `${row.name} removed; no one else in Apollo matches this company's geography/ICP` }; }
+  if (!p) { logger.info(`Job ${job.id}: removed ${row.name} (${row.company}); no one left in Apollo`); return { row, replacement: null, message: `${row.name} removed; no one else in the database matches this company's geography/ICP` }; }
   const companyBits = Object.fromEntries(Object.entries(row).filter(([k]) => ['company', 'companyUrl', 'companyWebsite', 'companyStatus', 'apolloOrg', 'apolloOrgId', 'apolloDomain', 'industry', 'employees', 'hq'].includes(k)));
   const after = job.rows.map((r, i) => (same(r) ? i : -1)).filter((i) => i >= 0).pop();
   const at = after == null ? Math.min(idx, job.rows.length) : after + 1;
@@ -215,7 +225,7 @@ async function removeAndReplace(job, idx, { replace = true, awaitActivity = fals
 // LOW (then Unknown) people are swapped for new matches, each labelled on
 // arrival, until the target is met, Apollo runs out, or the attempt cap hits.
 const AUTOFILL_MAX_SWAPS = 6;
-const isGood = (r) => !r.icpMismatch && ['high', 'medium'].includes(String(r.activity || '').toLowerCase());
+const isGood = (r) => !disqualified(r) && ['high', 'medium'].includes(String(r.activity || '').toLowerCase());
 async function autoFill(job) {
   const want = job.params.peoplePerCompany;
   const stats = { companies: 0, swapped: 0, filled: 0, exhausted: 0 };
@@ -257,6 +267,7 @@ async function labelRows(job, people) {
   for (const p of people) p.activityPending = true;
   try {
     const { results } = await activity.runActivityCheck(APIFY, people, { onProgress: (st) => { job.activity.progress.current = `labelling ${st.done}/${people.length}`; }, shouldStop: () => job.activity.stopRequested, scheme: job.params.activityScheme, maxItems: job.params.activityMaxItems });
+    await learnTitles(results.map((a) => a && a.currentTitle), job.params, { ledger: job.progress.apollo }); // unclear LinkedIn designations are read by AI before the re-check
     people.forEach((p, i) => applyActivityResult(job, p, results[i]));
   } finally { for (const p of people) delete p.activityPending; }
 }
@@ -299,14 +310,17 @@ function dropRows(job, rows, why) {
 function judgeCompany(job, key) {
   const target = job.params.finalTarget;
   const rows = foundRows(job, key);
-  const good = rows.filter(isGood).sort((x, y) => labelRank(x) - labelRank(y) || job.rows.indexOf(x) - job.rows.indexOf(y));
+  // Which good people to keep: one of each buying role first, best score first;
+  // without the picker, HIGH before MEDIUM in the order found.
+  const inOrder = rows.filter(isGood).sort((x, y) => job.rows.indexOf(x) - job.rows.indexOf(y));
+  const good = job.params.picker === 'coverage' ? pickOrder(inOrder, { annotate: true }) : inOrder.sort((x, y) => labelRank(x) - labelRank(y) || job.rows.indexOf(x) - job.rows.indexOf(y));
   const comp = job.auto.companies[key] || (job.auto.companies[key] = { company: rows[0] ? rows[0].company : key, rounds: 0, good: 0 });
   comp.good = good.length;
   for (const r of rows) { delete r.needsRound; delete r.autoNote; }
   if (good.length >= target) {
     const keep = new Set(good.slice(0, target));
-    dropRows(job, rows.filter((r) => !keep.has(r)), 'not among the top HIGH/MEDIUM');
-    for (const r of foundRows(job, key)) if (r.icpMismatch) dropRows(job, [r], r.icpMismatch);
+    dropRows(job, rows.filter((r) => !keep.has(r)), job.params.picker === 'coverage' ? 'not among the people chosen to cover the buying roles' : 'not among the top HIGH/MEDIUM');
+    for (const r of foundRows(job, key)) if (disqualified(r)) dropRows(job, [r], disqualified(r));
     comp.state = 'filled';
     for (const r of foundRows(job, key)) r.autoNote = `${target}/${target} HIGH/MEDIUM after round ${comp.rounds}`;
   } else {
@@ -358,7 +372,7 @@ async function autoStage(job, { fromRound, toRound, onlyKey = null }) {
       const left = foundRows(job, k);
       c.needsRound = c.rounds + 1;
       if (job.pools && job.pools[k] && !poolLeft(job, k)) c.exhausted = true;
-      const msg = c.exhausted ? `${c.good}/${job.params.finalTarget} HIGH/MEDIUM - every Apollo match for this geography/ICP (all priorities) has been checked` : `${c.good}/${job.params.finalTarget} HIGH/MEDIUM after ${c.rounds} round${c.rounds === 1 ? '' : 's'} - ${poolLeft(job, k)} more in reserve; press Next round to check the next batch`;
+      const msg = c.exhausted ? `${c.good}/${job.params.finalTarget} HIGH/MEDIUM - every match for this geography/ICP (all priorities) has been checked` : `${c.good}/${job.params.finalTarget} HIGH/MEDIUM after ${c.rounds} round${c.rounds === 1 ? '' : 's'} - ${poolLeft(job, k)} more in reserve; press Next round to check the next batch`;
       if (left.length) for (const r of left) { r.autoNote = msg; r.needsRound = c.exhausted ? 0 : c.needsRound; }
       else {
         const ref = job.rows.find((r) => companyKey(r) === k);
@@ -393,21 +407,23 @@ function publicJob(j) {
     expansions: j.expansions && Object.keys(j.expansions).length ? Object.keys(j.expansions).length : 0,
     label: j.label,
     filename: j.filename,
-    params: { geography: j.paramsText.geography, icp: j.paramsText.icp, peoplePerCompany: j.params.peoplePerCompany, locations: j.params.locations, icpKeywords: j.params.icpKeywords, industries: j.params.industries, priorities: j.params.priorities || null, resolve: j.params.resolve, activityCheck: !!j.params.activityCheck, activityScheme: j.params.activityScheme || 'standard', activityAutoFill: !!j.params.activityAutoFill, auto: !!j.params.auto, finalTarget: j.params.finalTarget || j.params.peoplePerCompany, candidatePool: j.params.candidatePool || null, autoRounds: j.params.autoRounds || null, searchExhausted: !!j.params.searchExhausted },
+    params: { geography: j.paramsText.geography, icp: j.paramsText.icp, peoplePerCompany: j.params.peoplePerCompany, locations: j.params.locations, icpKeywords: j.params.icpKeywords, industries: j.params.industries, priorities: j.params.priorities || null, companySize: j.params.companySize || null, exclude: j.params.exclude || [], resolve: j.params.resolve, activityCheck: !!j.params.activityCheck, activityScheme: j.params.activityScheme || 'standard', activityAutoFill: !!j.params.activityAutoFill, auto: !!j.params.auto, finalTarget: j.params.finalTarget || j.params.peoplePerCompany, candidatePool: j.params.candidatePool || null, autoRounds: j.params.autoRounds || null, searchExhausted: !!j.params.searchExhausted },
     status: j.status,
     queuedAt: j.queuedAt || null,
     startedAt: j.startedAt,
     finishedAt: j.finishedAt,
     progress: j.progress,
+    // estimated spend so far and how the rows stand (Verified / Likely / Unverified / Rejected)
+    cost: costs.summarize((j.progress && j.progress.apollo) || null, j.rows, COST_RATES),
     error: j.error || null,
     rows: j.rows.length
   };
 }
 
-function startJob({ owner, fileBuffer, filename, project = null, geography, icp, peoplePerCompany, label, resolve, activityCheck = false, activityScheme = 'standard', activityMaxItems = null, activityAutoFill = false, auto = false, candidatePool = 7, autoRounds = 2 }) {
+function startJob({ owner, fileBuffer, filename, project = null, geography, icp, size = '', exclude = '', peoplePerCompany, label, resolve, activityCheck = false, activityScheme = 'standard', activityMaxItems = null, activityAutoFill = false, auto = false, candidatePool = 7, autoRounds = 2 }) {
   if (!owner) throw new Error('missing owner token - reload the page');
   if (queue.length >= MAX_QUEUED) throw new Error(`the queue is full (${MAX_QUEUED} jobs waiting) - try again later`);
-  if (!APOLLO_API_KEY) throw new Error('APOLLO_API_KEY is not set on the server');
+  if (!PEOPLE_SOURCE) throw new Error('the people data source is not configured on the server');
   const finalTarget = Math.min(MAX_PEOPLE_PER_COMPANY, Math.max(1, parseInt(peoplePerCompany, 10) || 4));
   // Single-click automation searches a wider pool per company (7 by default),
   // labels them, and keeps `finalTarget` HIGH/MEDIUM people.
@@ -420,8 +436,9 @@ function startJob({ owner, fileBuffer, filename, project = null, geography, icp,
   // search for the LinkedIn URL. Credit-costing enrichment runs only when
   // 'apollo' or 'apollo+search' is asked for explicitly; a missing web search
   // key is an error, never a silent switch to credits.
+  resolve = resolveMode(resolve); // public names 'enrich' / 'enrich+search'
   resolve = ['search', 'apollo', 'apollo+search', 'none'].includes(resolve) ? resolve : 'search';
-  if ((resolve === 'search' || resolve === 'apollo+search') && !SEARCH_PROVIDERS.length) throw new Error('web search is not configured on the server (SERPER_API_KEY, TAVILY_API_KEY, BRAVE_SEARCH_API_KEY or GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX) - choose Apollo enrichment or none');
+  if ((resolve === 'search' || resolve === 'apollo+search') && !SEARCH_PROVIDERS.length) throw new Error('web search is not configured on the server (SERPER_API_KEY, TAVILY_API_KEY, BRAVE_SEARCH_API_KEY or GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX) - choose paid enrichment or none');
 
   const id = crypto.randomBytes(6).toString('hex');
   const job = {
@@ -434,7 +451,7 @@ function startJob({ owner, fileBuffer, filename, project = null, geography, icp,
     paramsText: { geography, icp },
     pools: {}, // company key -> Apollo matches not yet looked at (auto mode)
     expansions: {}, // company key -> [{ priority, added: [...designations] }]
-    params: { llm: LLM, locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), searchProviders: SEARCH_PROVIDERS.map((p) => ({ ...p })) },
+    params: { llm: LLM, locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), searchProviders: SEARCH_PROVIDERS.map((p) => ({ ...p })), roleMatching: ROLE_MATCHING, picker: PICKER, ai: AI.configured ? AI : null, companySize: parseSize(size), exclude: String(exclude || '').split(/[,;\n]+/).map((x) => x.trim()).filter((x) => x.length >= 3).slice(0, 20), research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
     status: 'queued',
     queuedAt: new Date().toISOString(),
     startedAt: null,
@@ -472,7 +489,7 @@ function pump() {
   runningId = id;
   logger.info(`Job ${id} "${job.label}" started${queue.length ? ` (${queue.length} waiting)` : ''}`);
   runJob({
-    apiKey: APOLLO_API_KEY,
+    source: PEOPLE_SOURCE,
     fileBuffer,
     filename: job.filename,
     params: job.params,
@@ -540,7 +557,15 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    if (url.pathname === '/presets') return send(200, { apolloKeySet: !!APOLLO_API_KEY, searchProviders: SEARCH_PROVIDERS.map((p) => p.name), apify: APIFY.configured, llm: LLM.configured ? LLM.model : null, presets: presets() });
+    if (url.pathname === '/presets') return send(200, { sourceReady: !!PEOPLE_SOURCE, searchProviders: SEARCH_PROVIDERS.map((p) => p.name), apify: APIFY.configured, llm: LLM.configured ? LLM.model : null, ai: AI.configured, presets: presets() });
+
+    // Plain-language brief -> structured ICP, shown back before anything runs.
+    if (url.pathname === '/brief' && req.method === 'POST') {
+      let text = '';
+      try { text = String(JSON.parse((await readBody(req)).toString('utf8') || '{}').text || ''); } catch { return send(400, { error: 'send the description as JSON: {"text": "..."}' }); }
+      if (!text.trim()) return send(400, { error: 'describe your customer first' });
+      return send(200, await brief.understand(text, { ai: AI.configured ? AI : null, llm: LLM.configured ? LLM : null }));
+    }
 
     const owner = ownerOf(req, url);
     if (url.pathname === '/jobs' && req.method === 'GET') {
@@ -571,6 +596,8 @@ const server = http.createServer(async (req, res) => {
         project: { ...preset, edited },
         geography: ov('geography') || preset.geography,
         icp: ov('icp') || preset.icp,
+        size: ov('size') || preset.companySize || '',
+        exclude: ov('exclude') || preset.exclude || '',
         peoplePerCompany: ov('count') || String(preset.peoplePerCompany),
         label: url.searchParams.get('label') || `${preset.name} - ${filename}`,
         resolve: url.searchParams.get('resolve') || undefined,
@@ -587,6 +614,8 @@ const server = http.createServer(async (req, res) => {
         filename,
         geography: url.searchParams.get('geography') || '',
         icp: url.searchParams.get('icp') || '',
+        size: url.searchParams.get('size') || '',
+        exclude: url.searchParams.get('exclude') || '',
         peoplePerCompany: url.searchParams.get('count') || '4',
         label: url.searchParams.get('label') || '',
         resolve: url.searchParams.get('resolve') || (url.searchParams.get('enrich') === '0' ? 'none' : undefined),
@@ -659,11 +688,8 @@ const server = http.createServer(async (req, res) => {
         const merge = (st) => ({ ...base, ...st, total: base.total, done: base.done + (st.done || 0), high: base.high + (st.high || 0), medium: base.medium + (st.medium || 0), low: base.low + (st.low || 0), unknown: base.unknown + (st.unknown || 0) });
         activity.runActivityCheck(APIFY, people, { onProgress: (st) => { job.activity.progress = merge(st); }, shouldStop: () => job.activity.stopRequested, scheme: job.params.activityScheme, maxItems: job.params.activityMaxItems })
           .then(async ({ results, state }) => {
-            people.forEach((r, i) => {
-              const a = results[i];
-              if (!a) return;
-              r.activity = a.label; r.activityReason = a.reason; r.activityProof = a.proof; r.activityDate = a.lastActivity; r.connections = a.connections ?? ''; r.followers = a.followers ?? ''; r.activityCounts = a.counts;
-            });
+            await learnTitles(results.map((a) => a && a.currentTitle), job.params, { ledger: job.progress && job.progress.apollo });
+            people.forEach((r, i) => applyProfileFacts(r, results[i], (job.progress && job.progress.apollo) || null));
             job.activity.progress = merge(state);
             if (job.params.activityAutoFill && !job.activity.stopRequested) {
               job.activity.status = 'filling';
@@ -706,7 +732,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (m[2] === 'rows') {
       const from = Math.max(0, parseInt(url.searchParams.get('from') || '0', 10) || 0);
-      return send(200, { total: job.rows.length, from, rows: job.rows.slice(from, from + 500) });
+      return send(200, { total: job.rows.length, from, rows: job.rows.slice(from, from + 500).map((r) => { stampRow(r); if (r.usage) r.cost = costs.costOf(r.usage, COST_RATES).total; return r; }) });
     }
     if (m[2] === 'download') {
       const f = url.searchParams.get('format');
@@ -735,7 +761,8 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   logger.info(`Frontend: ${HAS_DIST ? 'built app from ' + DIST : 'single-file page (web/dist not built)'}`);
   logger.info(`Prospecting app on :${PORT} (${presets().length} presets from ${PROJECTS_DIR}; web search: ${SEARCH_PROVIDERS.map((p) => p.name).join(', ') || 'none configured'}; Apify activity: ${APIFY.configured ? 'configured' : 'missing ' + APIFY.missing.join(', ')}; Groq designations: ${LLM.configured ? LLM.model : 'off (GROQ_API_KEY not set)'})`);
-  if (!APOLLO_API_KEY) logger.warn('APOLLO_API_KEY is not set - runs will fail until it is');
+  logger.info(AI.configured ? `AI model: ${AI.model} (effort ${AI.effort}) - reads unclear designations and customer descriptions` : 'AI model: off (ANTHROPIC_API_KEY not set) - designations and descriptions are read by rules only');
+  if (!PEOPLE_SOURCE) logger.warn('APOLLO_API_KEY is not set - runs will fail until it is');
 });
 
 async function shutdown(signal) {

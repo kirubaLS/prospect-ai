@@ -22,6 +22,7 @@ async function call(url, opts = {}) {
 
 export const api = {
   presets: () => call('/presets'),
+  brief: (text) => call('/brief', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }),
   jobs: () => call('/jobs'),
   job: (id) => call(`/jobs/${id}`),
   rows: async (id) => { const all = []; let from = 0; for (;;) { const d = await call(`/jobs/${id}/rows?from=${from}`); all.push(...d.rows); from = d.from + d.rows.length; if (!d.rows.length || from >= d.total) break; } return all; },

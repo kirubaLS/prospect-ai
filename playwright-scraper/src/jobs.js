@@ -4,7 +4,15 @@
 // company that produced nothing. No emails or phone numbers are ever kept.
 const XLSX = require('xlsx');
 const logger = require('./logger');
-const apollo = require('./apollo');
+const sources = require('./sources');
+const fields = require('./fields');
+const verify = require('./verify');
+const costs = require('./costs');
+const research = require('./research');
+const fit = require('./fit');
+const roles = require('./roles');
+const picker = require('./picker');
+const titleai = require('./titleai');
 const websearch = require('./websearch');
 const llm = require('./llm');
 const { nameFromLinkedInUrl, parseCompaniesFile } = require('./files');
@@ -137,6 +145,70 @@ function excludedTitle(title, patterns = []) {
   return !patterns.some((p) => String(p).toLowerCase().replace(/[^a-z ]/g, '').includes(word));
 }
 
+// How a title fits one priority group: exact (a listed designation), role
+// (same function and seniority as the group, see fit.js) or none.
+// group: { titles, role?, label? }
+function fitOf(title, group, employees) {
+  const word = notWanted(title, group.exclude);
+  if (word) return { fit: 0, kind: 'none', reason: `"${String(title).trim()}" contains "${word}", which you asked to leave out` };
+  return fit.score(title, group, { exact: titleMatches, excluded: excludedTitle, employees });
+}
+
+// "Not wanted" words from the brief ("consultants", "agencies"): the word a
+// text contains, or null. Whole words only, singular and plural alike.
+function notWanted(text, words) {
+  if (!words || !words.length) return null;
+  const t = String(text || '');
+  for (const w of words) {
+    const k = String(w || '').trim().toLowerCase();
+    if (k.length < 3) continue;
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    const body = /ies$/.test(k) ? `${esc(k.slice(0, -3))}(?:y|ies)` : /y$/.test(k) ? `${esc(k.slice(0, -1))}(?:y|ies)` : /s$/.test(k) && !/ss$/.test(k) ? `${esc(k.slice(0, -1))}(?:s|es)?` : `${esc(k)}(?:s|es)?`;
+    if (new RegExp(`(^|[^a-z0-9])${body}($|[^a-z0-9])`, 'i').test(t)) return k;
+  }
+  return null;
+}
+
+// "50-1000" / "500+" / "-50" -> { min, max } (null when empty or unreadable)
+function parseSize(text) {
+  const t = String(text || '').replace(/[,\s]/g, '');
+  let m;
+  if ((m = /^(\d+)(?:-|to)(\d+)$/i.exec(t))) return { min: +m[1], max: +m[2] };
+  if ((m = /^(\d+)\+$/.exec(t)) || (m = /^>=?(\d+)$/.exec(t))) return { min: +m[1], max: null };
+  if ((m = /^-(\d+)$/.exec(t)) || (m = /^<=?(\d+)$/.exec(t))) return { min: null, max: +m[1] };
+  return null;
+}
+const sizeLabel = (s) => (s.min != null && s.max != null ? `${s.min} to ${s.max}` : s.min != null ? `${s.min} or more` : `up to ${s.max}`) + ' employees';
+
+// Is the company outside the size asked for? Uses the headcount the people
+// source gave; when it gave none and a web search key exists, one query
+// reads the size the company's LinkedIn page states. A company whose size
+// cannot be found is kept, and its rows say so.
+// Returns { skip, reason?, note? }.
+async function sizeCheck(org, params, opts) {
+  const want = params.companySize;
+  if (!want || (want.min == null && want.max == null)) return { skip: false };
+  let lo = org.employees > 0 ? org.employees : null, hi = lo, from = 'the database';
+  if (lo == null && (params.searchProviders || []).length) {
+    try {
+      const found = await websearch.findCompanySize(org, params.searchProviders, { fetchImpl: opts.fetchImpl, counter: opts.ledger });
+      if (found) { lo = found.min; hi = found.max == null ? Infinity : found.max; from = 'its LinkedIn page'; if (org.employees == null && Number.isFinite(hi)) org.employees = Math.round((lo + hi) / 2); }
+    } catch (err) { if (!err.quota) throw err; }
+  }
+  if (lo == null) return { skip: false, note: `company size not found, so the ${sizeLabel(want)} filter was not applied` };
+  const shown = lo === hi ? `${lo}` : Number.isFinite(hi) ? `${lo}-${hi}` : `${lo}+`;
+  // outside only when the whole stated range is outside what was asked
+  const tooSmall = want.min != null && hi < want.min;
+  const tooBig = want.max != null && lo > want.max;
+  if (tooSmall || tooBig) return { skip: true, reason: `${shown} employees (from ${from}); you asked for ${sizeLabel(want)}` };
+  return { skip: false };
+}
+
+// AI reading for titles the rules cannot read (titleai.js); a no-op without an AI key.
+async function learnTitles(titles, params, opts = {}) {
+  if (params && params.ai && (params.ai.configured || params.ai.client)) await titleai.learn(titles, params.ai, { counter: opts.ledger });
+}
+
 function sanitize(p, org, tier, icpHit) {
   // Explicitly whitelist fields: never emails, phones, or anything else.
   return {
@@ -172,11 +244,12 @@ function sanitize(p, org, tier, icpHit) {
 // `opts.exclude` (iterable of person keys, see personKey) skips people already
 // listed or removed, so a replacement search returns someone new.
 function personKey(p) { return p.apolloId || p.profileUrl || `${p.name}|${p.title}`; }
-// ---- Candidate pool (Apollo only, 0 credits) ----
+// ---- Candidate pool (people source search only, 0 credits) ----
 // Every person matching any priority group, priority 1 first, seniority
 // ranked inside a group. With a Groq key each group's designations are first
 // expanded for this company (opts.llm). Returns the pool and what was added.
-async function searchCandidates(apiKey, org, params, opts = {}) {
+async function searchCandidates(src, org, params, opts = {}) {
+  const source = sources.asSource(src);
   const seen = new Set(opts.exclude || []);
   const keyOf = personKey;
   const limit = opts.limit || Infinity; // stop once this many are collected (findPeople uses the target)
@@ -192,22 +265,31 @@ async function searchCandidates(apiKey, org, params, opts = {}) {
       for (let i = 0; i < params.priorities.length && out.length < limit; i++) {
         let group = params.priorities[i];
         const tier = { label: `Priority ${i + 1}`, priority: i + 1 };
+        // The role is read from the designations the user typed, not from AI variants.
+        if (params.roleMatching) await learnTitles(params.priorities[i], params, opts);
+        const role = params.roleMatching ? fit.roleOf(params.priorities[i], tier.label) : null;
         if (!includeSimilar && opts.llm && opts.llm.configured) {
           const ex = await llm.expandTitles({ company: org.name, industry: org.industry, titles: group, priority: i + 1 }, opts.llm, { fetchImpl: opts.fetchImpl, counter: opts.ledger });
           if (ex.added.length) { expansions.push({ priority: i + 1, added: ex.added }); logger.info(`    ${tier.label}: AI added ${ex.added.length} designation variants (${ex.added.slice(0, 5).join(', ')}${ex.added.length > 5 ? ', ...' : ''})`); }
           group = ex.titles;
           expanded[i + 1] = group;
         } else if (expanded[i + 1]) group = expanded[i + 1];
-        const { people, total } = await apollo.searchPeople(apiKey, org, { titles: group, locations: params.locations, perPage, includeSimilar }, opts);
+        const { people, total } = await source.searchPeople(org, { titles: group, locations: params.locations, perPage, includeSimilar }, opts);
         logger.info(`    ${tier.label}${includeSimilar ? ' (similar)' : ''}: ${people.length} returned (${total} in Apollo)`);
         const fresh = people.filter((p) => p.name && !seen.has(keyOf(p)));
-        const exact = fresh.filter((p) => titleMatches(p.title, group) && !excludedTitle(p.title, group)).sort((a, b) => (SENIORITY_RANK[a.seniority] ?? 9) - (SENIORITY_RANK[b.seniority] ?? 9));
-        for (const p of exact) {
+        // Listed designations first; on the wider pass, also people whose title
+        // is not listed but reads as the same role (function + seniority).
+        if (role && includeSimilar) await learnTitles(fresh.map((p) => p.title), params, opts); // only the wider pass matches by role
+        const judged = fresh.map((p) => ({ p, f: fitOf(p.title, { titles: group, role, label: tier.label, exclude: params.exclude }, org.employees) }));
+        const usable = judged.filter(({ f }) => f.kind === 'exact' || (includeSimilar && f.kind === 'role'))
+          .sort((a, b) => b.f.fit - a.f.fit || (SENIORITY_RANK[a.p.seniority] ?? 9) - (SENIORITY_RANK[b.p.seniority] ?? 9));
+        for (const { p, f } of usable) {
           if (out.length >= limit) break;
           seen.add(keyOf(p));
-          out.push({ ...sanitize(p, org, tier, true), match: tier.label, searchTitles: group });
+          out.push({ ...sanitize(p, org, tier, true), match: tier.label, searchTitles: group, icpLabel: tier.label, priority: tier.priority, ...(role ? { icpRole: role } : {}), ...(f.kind === 'role' ? { roleMatch: true } : {}), ...(params.exclude && params.exclude.length ? { exclude: params.exclude } : {}) });
         }
-        for (const p of fresh) if (!seen.has(keyOf(p)) && !titleMatches(p.title, group)) seen.add(keyOf(p)); // unlisted titles are never used
+        // Titles that fit neither way are never used; a role fit waits for the wider pass.
+        for (const { p, f } of judged) if (!seen.has(keyOf(p)) && f.kind === 'none') seen.add(keyOf(p));
       }
     }
   } else {
@@ -217,21 +299,76 @@ async function searchCandidates(apiKey, org, params, opts = {}) {
       : [{ label: 'Decision makers · any title', seniorities: DECISION_MAKERS, titles: [], fallback: true }];
     for (const tier of tiers) {
       if (out.length >= limit) break;
-      const { people, total } = await apollo.searchPeople(apiKey, org, { seniorities: tier.seniorities, titles: tier.titles, locations: params.locations, perPage }, opts);
+      const { people, total } = await source.searchPeople(org, { seniorities: tier.seniorities, titles: tier.titles, locations: params.locations, perPage }, opts);
       logger.info(`    ${tier.label}: ${people.length} returned (${total} in Apollo)`);
       const ranked = people
-        .filter((p) => p.name && !seen.has(keyOf(p)) && !excludedTitle(p.title, titles))
+        .filter((p) => p.name && !seen.has(keyOf(p)) && !excludedTitle(p.title, titles) && !notWanted(p.title, params.exclude))
         .map((p) => ({ p, icp: titles.length ? titleMatches(p.title, titles) : false }))
         .filter(({ icp }) => icp || !titles.length)
         .sort((a, b) => Number(b.icp) - Number(a.icp) || (SENIORITY_RANK[a.p.seniority] ?? 9) - (SENIORITY_RANK[b.p.seniority] ?? 9));
       for (const { p, icp } of ranked) {
         if (out.length >= limit) break;
         seen.add(keyOf(p));
-        out.push({ ...sanitize(p, org, tier, icp), searchTitles: titles });
+        out.push({ ...sanitize(p, org, tier, icp), searchTitles: titles, ...(params.exclude && params.exclude.length ? { exclude: params.exclude } : {}) });
       }
     }
   }
-  return { pool: out, expansions };
+  // With role matching the reserve stays in priority order: a role fit for
+  // Priority 1 comes before a listed designation of Priority 2.
+  if (params.roleMatching && params.priorities && params.priorities.length) {
+    const at = new Map(out.map((p, i) => [p, i]));
+    out.sort((a, b) => (a.priority || 99) - (b.priority || 99) || Number(!!a.roleMatch) - Number(!!b.roleMatch) || at.get(a) - at.get(b));
+  }
+  // ---- Capped web research for the shortfall ----
+  // When the people source leaves the company short, look for more people
+  // on the web. Only results that themselves show the profile, the
+  // designation and the employer are kept (see research.js).
+  const providers = params.searchProviders || [];
+  // `need` (when given) is how many people are actually wanted; `limit` may be
+  // wider so the picker has a choice. Paid web research only fills up to `need`.
+  const want = Number.isFinite(opts.need) ? opts.need : Number.isFinite(limit) ? limit : (params.candidatePool || params.peoplePerCompany || 0);
+  let researched = null;
+  if (params.research && providers.length && out.length < want) {
+    const groups = params.priorities && params.priorities.length
+      ? params.priorities.map((g, i) => ({ label: `Priority ${i + 1}`, priority: i + 1, titles: expanded[i + 1] || g, role: params.roleMatching ? fit.roleOf(g, `Priority ${i + 1}`) : null }))
+      : [{ label: 'ICP titles', titles: expandKeywords(params.icpKeywords || []) }].filter((g) => g.titles.length);
+    const first = (s) => String(s || '').trim().split(/\s+/)[0].toLowerCase();
+    // Already a candidate: same profile, or same first name with a surname that fits the source's mask.
+    const isKnown = (p) => seen.has(p.profileUrl) || out.some((o) => {
+      if (first(o.firstName || o.name) !== first(p.name)) return false;
+      if (!o.nameMasked) return o.name.toLowerCase() === p.name.toLowerCase();
+      const re = websearch.maskedToRegex(o.lastMasked);
+      return !re || re.test(p.name.trim().split(/\s+/).pop().toLowerCase());
+    });
+    try {
+      researched = await research.findPeople(org, groups, {
+        providers, limit: want - out.length, maxSearches: params.researchMaxSearches || 3, locations: params.locations,
+        matches: (title, titles) => fitOf(title, { ...(groups.find((g) => g.titles === titles) || { titles }), exclude: params.exclude }, org.employees).kind !== 'none',
+        isKnown, counter: opts.ledger, fetchImpl: opts.fetchImpl
+      });
+    } catch (err) {
+      logger.warn(`    web research failed for ${org.name}: ${err.message}`);
+    }
+    if (researched) {
+      if (researched.exhausted) params.searchExhausted = true;
+      if (opts.ledger) opts.ledger.researchSearches = (opts.ledger.researchSearches || 0) + researched.searches;
+      logger.info(`    web research: ${researched.people.length} found in ${researched.searches} search${researched.searches === 1 ? '' : 'es'} (short by ${want - out.length})`);
+      for (const p of researched.people) {
+        seen.add(p.profileUrl);
+        out.push({
+          apolloId: '', apolloOrgName: '', firstName: p.firstName, lastMasked: '', nameMasked: false, name: p.name,
+          title: p.title, apolloTitle: '', titleSource: 'LinkedIn (web search)', checkedAt: p.evidence[0].date,
+          employerCheck: 'Employer shown on LinkedIn search result', seniority: '', seniorityKey: '', function: '',
+          profileUrl: p.profileUrl, location: p.location, company: org.name, match: p.group, tier: p.group, searchTitles: p.searchTitles,
+          resolvedBy: p.provider, foundBy: 'web research', evidence: p.evidence, icpLabel: p.group,
+          ...((groups.find((g) => g.label === p.group) || {}).role ? { icpRole: groups.find((g) => g.label === p.group).role } : {}),
+          fieldSources: { profileUrl: p.provider, name: p.provider },
+          note: p.location ? 'found by web research' : 'found by web research; location not shown in the search result'
+        });
+      }
+    }
+  }
+  return { pool: out, expansions, researched: researched ? { found: researched.people.length, searches: researched.searches } : null };
 }
 
 // ---- Resolution (LinkedIn URL / full name) for a batch of people ----
@@ -246,78 +383,144 @@ function verifyTitle(p, seen, source) {
   if (p.apolloTitle == null) p.apolloTitle = p.title || '';
   if (!t) return true;
   const titles = p.searchTitles || [];
-  if (titles.length && (!titleMatches(t, titles) || excludedTitle(t, titles))) {
-    p.rejected = `${source} shows "${t}", which is not one of the designations searched (Apollo listed "${p.apolloTitle}")`;
+  if (titles.length && fitOf(t, { titles, role: p.icpRole, label: p.icpLabel, exclude: p.exclude }, p.employees).kind === 'none') {
+    p.rejected = notWanted(t, p.exclude) ? `${source} shows "${t}", which contains "${notWanted(t, p.exclude)}" - you asked to leave that out` : `${source} shows "${t}", which is not one of the designations searched (the database listed "${p.apolloTitle}")`;
     return false;
   }
   p.title = t;
   p.titleSource = source;
+  p.checkedAt = new Date().toISOString().slice(0, 10); // the day this designation was seen on LinkedIn
   delete p.rejected;
   return true;
 }
 
-async function resolvePeople(apiKey, org, out, params, opts = {}) {
+// Writes what one profile check found onto the row: the activity label, the
+// date checked, whether the person is still at the company, and the
+// designation the profile shows. Used by every path that checks a profile.
+function applyProfileFacts(row, a, ledger = null) {
+  if (!a) return;
+  // every actor run of this check is spend on this person and on the job
+  if (a.checked && a.checked.length) costs.add([ledger, (row.usage = row.usage || {})], 'actorRuns', a.checked.length);
+  row.activity = a.label; row.activityReason = a.reason; row.activityProof = a.proof; row.activityDate = a.lastActivity; row.connections = a.connections ?? ''; row.followers = a.followers ?? ''; row.activityCounts = a.counts;
+  const addNote = (t) => { if (!String(row.note || '').includes(t)) row.note = [row.note, t].filter(Boolean).join('; '); };
+  if (a.checkedAt) row.checkedAt = a.checkedAt;
+  delete row.leftCompany;
+  // The profile's current position is at another employer: the person has
+  // moved. Flagged, never kept by the automation, and their new title is not
+  // written as the designation.
+  if (a.employer === 'moved') {
+    row.leftCompany = `LinkedIn profile shows the current employer as "${a.currentCompany}"${a.movedTitle ? ` (${a.movedTitle})` : ''}, not ${row.company}`;
+    row.employerCheck = `Left - now at ${a.currentCompany}`;
+    addNote(`LEFT COMPANY: ${row.leftCompany}`);
+    return;
+  }
+  row.employerCheck = a.employer === 'match' ? 'Current employer confirmed on LinkedIn profile' : row.employerCheck || '';
+  // The profile actor saw the person's current position: that is the
+  // designation written out. Outside the ICP -> flagged, never kept by the
+  // automation (a human sees why on the row).
+  if (a.currentTitle) {
+    const before = row.title;
+    if (verifyTitle(row, a.currentTitle, 'LinkedIn profile')) { delete row.icpMismatch; row.checkedAt = a.checkedAt || row.checkedAt; if (before !== row.title) addNote(`designation from the LinkedIn profile (was "${before}")`); }
+    else { row.icpMismatch = row.rejected; delete row.rejected; addNote(`NOT ICP: ${row.icpMismatch}`); }
+  }
+}
+
+// Why a row can never count toward a company's target, or '' when it can.
+const disqualified = (r) => r.leftCompany || r.icpMismatch || '';
+
+// The fields a kept person must have before they are shown: a personal
+// LinkedIn URL and a complete (unmasked) name. See fields.js for the tests.
+const RESOLVE_FIELDS = ['profileUrl', 'name'];
+
+// Waterfall step: the people source's own enrichment (exact, costs credits).
+function enrichStep(source, opts) {
+  return {
+    name: source.name,
+    async run(people) {
+      const { people: full, requested, enriched } = await source.enrichPeople(people, opts);
+      logger.info(`    enrichment: ${enriched}/${requested} filled in`);
+      // one credit for each person the enrichment actually completed
+      full.forEach((p, i) => { const was = people[i]; if (fields.missing(was, RESOLVE_FIELDS).length && (p.profileUrl !== was.profileUrl || p.nameMasked !== was.nameMasked)) { p.usage = { ...(was.usage || {}) }; costs.add(p.usage, 'enrichCredits'); } });
+      return full.map((p) => ({ ...p, seniority: SENIORITY_LABEL[p.seniority] || p.seniority || '', function: p.function || (p.departments || []).join(', '), resolvedBy: p.profileUrl && !p.nameMasked ? source.name : p.resolvedBy }));
+    }
+  };
+}
+
+// Waterfall step: web search (free), verified against the masked surname and
+// the employer. One person failing never fails the company.
+function webSearchStep(org, params, opts) {
+  return {
+    name: 'web search',
+    sourceOf: (p) => p.resolvedBy,
+    async run(people) {
+      const providers = params.searchProviders || [];
+      if (!providers.length) throw new Error('no web search provider configured - set SERPER_API_KEY, TAVILY_API_KEY, BRAVE_SEARCH_API_KEY or GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX on the server, or choose paid enrichment');
+      const need = people.filter((p) => fields.missing(p, RESOLVE_FIELDS).length);
+      let found = 0;
+      for (const p of need) {
+        try {
+          const hit = await websearch.findProfile(
+            { apolloId: p.apolloId, firstName: p.firstName, lastMasked: p.lastMasked, title: p.title, company: p.apolloOrgName || p.company || org.name },
+            providers,
+            { ...opts, gl: websearch.countryCode(params.locations), counter: [opts.ledger, (p.usage = p.usage || {})] }
+          );
+          if (hit) {
+            found++;
+            // scoreResult only accepts a result that shows the employer
+            if (!p.employerCheck) p.employerCheck = 'Employer shown on LinkedIn search result';
+            p.evidence = [...(p.evidence || []), { claims: ['identity', 'employer', ...(hit.titleSeen ? ['designation'] : []), ...(hit.location ? ['location'] : [])], url: hit.profileUrl, quote: hit.quote || '', query: hit.query, provider: hit.provider, date: new Date().toISOString().slice(0, 10) }];
+            p.name = hit.fullName || p.name;
+            p.nameMasked = false;
+            p.profileUrl = hit.profileUrl;
+            if (hit.location && fields.check('location', hit.location).ok) p.location = hit.location;
+            p.resolvedBy = hit.provider;
+            if (p.icpRole) await learnTitles([hit.titleSeen], params, opts);
+            if (!verifyTitle(p, hit.titleSeen, 'LinkedIn (web search)')) logger.warn(`    rejected ${p.name}: ${p.rejected}`);
+            else if (!hit.titleSeen) p.titleSource = 'Database (LinkedIn result showed no title)';
+          } else {
+            p.note = 'LinkedIn URL not found by web search';
+          }
+        } catch (err) {
+          if (err.quota) {
+            logger.warn(`    ${err.message}`);
+            p.note = 'web search quota exhausted - rerun later or use paid enrichment';
+            params.searchExhausted = true;
+            // keep going so the remaining people are still listed (masked)
+            for (const q of need) if (q !== p && fields.missing(q, RESOLVE_FIELDS).length && !q.note) q.note = p.note;
+            break;
+          }
+          // One person's search failing (network blip, odd response) must not
+          // fail the company: note it and carry on with the next person.
+          logger.warn(`    web search failed for ${p.name}: ${err.message}`);
+          p.note = `web search failed: ${err.message}`;
+        }
+      }
+      logger.info(`    web search: ${found}/${need.length} profiles resolved`);
+    }
+  };
+}
+
+async function resolvePeople(src, org, out, params, opts = {}) {
   // Only the people being kept are resolved, and only those whose preview
-  // lacked a LinkedIn URL or full name:
-  //   search  - web search API (Brave / Google), free, verified against the
-  //             obfuscated surname
-  //   apollo  - Apollo Bulk People Enrichment, 1 credit per person
-  //   none    - leave the preview as is
-  //   apollo+search - Apollo first (exact), web search only for anyone
-  //             Apollo left without a URL
-  for (const p of out) { if (p.apolloTitle == null) p.apolloTitle = p.title || ''; if (!p.titleSource) p.titleSource = 'Apollo (not verified on LinkedIn)'; }
-  let need = out.filter((p) => !p.profileUrl || p.nameMasked);
-  if (!need.length || params.resolve === 'none') return out;
-  if (params.resolve === 'apollo' || params.resolve === 'apollo+search') {
-    const { people: full, requested, enriched } = await apollo.enrichPeople(apiKey, out, opts);
-    logger.info(`    enrichment: ${enriched}/${requested} filled in`);
-    out = full.map((p) => ({ ...p, seniority: SENIORITY_LABEL[p.seniority] || p.seniority || '', function: p.function || (p.departments || []).join(', '), resolvedBy: p.profileUrl && !p.nameMasked ? 'apollo' : p.resolvedBy }));
-    need = out.filter((p) => !p.profileUrl || p.nameMasked);
-    if (params.resolve === 'apollo' || !need.length) {
-      for (const p of need) p.note = 'Apollo enrichment returned no LinkedIn URL for this person';
-      return out;
-    }
-    logger.info(`    ${need.length} still without a URL after Apollo - trying web search`);
-  }
-  const providers = params.searchProviders || [];
-  if (!providers.length) throw new Error('no web search provider configured - set SERPER_API_KEY, TAVILY_API_KEY, BRAVE_SEARCH_API_KEY or GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX on the server, or choose Apollo enrichment');
-  let found = 0;
-  for (const p of out) {
-    if (p.profileUrl && !p.nameMasked) continue;
-    try {
-      const hit = await websearch.findProfile(
-        { apolloId: p.apolloId, firstName: p.firstName, lastMasked: p.lastMasked, title: p.title, company: p.apolloOrgName || p.company || org.name },
-        providers,
-        { ...opts, gl: websearch.countryCode(params.locations), counter: opts.ledger }
-      );
-      if (hit) {
-        found++;
-        p.name = hit.fullName || p.name;
-        p.nameMasked = false;
-        p.profileUrl = hit.profileUrl;
-        if (hit.location) p.location = hit.location;
-        p.resolvedBy = hit.provider;
-        if (!verifyTitle(p, hit.titleSeen, 'LinkedIn (web search)')) logger.warn(`    rejected ${p.name}: ${p.rejected}`);
-        else if (!hit.titleSeen) p.titleSource = 'Apollo (LinkedIn result showed no title)';
-      } else {
-        p.note = 'LinkedIn URL not found by web search';
-      }
-    } catch (err) {
-      if (err.quota) {
-        logger.warn(`    ${err.message}`);
-        p.note = 'web search quota exhausted - rerun later or use Apollo enrichment';
-        params.searchExhausted = true;
-        // keep going so the remaining people are still listed (masked)
-        for (const q of out) if (q !== p && (!q.profileUrl || q.nameMasked) && !q.note) q.note = p.note;
-        break;
-      }
-      // One person's search failing (network blip, odd response) must not
-      // fail the company: note it and carry on with the next person.
-      logger.warn(`    web search failed for ${p.name}: ${err.message}`);
-      p.note = `web search failed: ${err.message}`;
-    }
-  }
-  logger.info(`    web search: ${found}/${need.length} profiles resolved`);
+  // lacked a LinkedIn URL or full name. params.resolve picks the waterfall:
+  //   search         web search API, free, verified against the obfuscated surname
+  //   apollo         the people source's enrichment, 1 credit per person
+  //   apollo+search  enrichment first (exact), web search only for anyone
+  //                  it left without a URL
+  //   none           leave the preview as is
+  const source = sources.asSource(src);
+  for (const p of out) { if (p.apolloTitle == null) p.apolloTitle = p.title || ''; if (!p.titleSource) p.titleSource = 'Database (not verified on LinkedIn)'; }
+  const short = (list) => list.filter((p) => fields.missing(p, RESOLVE_FIELDS).length);
+  if (!short(out).length || params.resolve === 'none') return out;
+  const steps = [];
+  if (params.resolve === 'apollo' || params.resolve === 'apollo+search') steps.push(enrichStep(source, opts));
+  if (params.resolve !== 'apollo') steps.push(webSearchStep(org, params, opts));
+  out = await fields.waterfall(out, steps, {
+    fields: RESOLVE_FIELDS,
+    initialSource: source.name,
+    onStep: (name, { stillShort }) => { if (stillShort && name === source.name && steps.length > 1) logger.info(`    ${stillShort} still without a URL after Apollo - trying web search`); }
+  });
+  if (params.resolve === 'apollo') for (const p of short(out)) p.note = 'Paid enrichment returned no LinkedIn URL for this person';
   const kept = out.filter((p) => !p.rejected);
   if (kept.length < out.length) logger.info(`    ${out.length - kept.length} dropped: LinkedIn shows a designation outside the ICP`);
   return kept;
@@ -325,9 +528,15 @@ async function resolvePeople(apiKey, org, out, params, opts = {}) {
 
 // Search up to the target and resolve them: the one-shot path used by
 // non-automatic runs, Replace, and tests.
-async function findPeople(apiKey, org, params, opts = {}) {
-  const { pool } = await searchCandidates(apiKey, org, params, { ...opts, limit: params.peoplePerCompany });
-  return resolvePeople(apiKey, org, pool, params, opts);
+async function findPeople(src, org, params, opts = {}) {
+  const source = sources.asSource(src);
+  // With the role-based picker, look at a wider set (still 0 credits) and keep
+  // the people who cover the buying group; otherwise stop at the first N found.
+  const n = params.peoplePerCompany;
+  const wide = params.picker === 'coverage' ? Math.min(Math.max(n * 3, n + 4), 25) : n;
+  const { pool } = await searchCandidates(source, org, params, { ...opts, limit: wide, need: n });
+  const chosen = params.picker === 'coverage' ? pickOrder(pool, { annotate: true }).slice(0, n) : pool;
+  return resolvePeople(source, org, chosen, params, opts);
 }
 
 // "Healthcare" should match Apollo's "hospital & health care", "Retail" its
@@ -359,11 +568,12 @@ function companyRow(company, status, note, org) {
 
 // Runs the whole job. `onProgress(state)` is called after each company so
 // a UI can show live counts; `shouldStop()` lets a run end early.
-async function runJob({ apiKey, fileBuffer, filename, params, onProgress = () => {}, shouldStop = () => false, fetchImpl, rows = [], onPool = null }) {
-  if (!apiKey) throw new Error('APOLLO_API_KEY is not set on the server');
+async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename, params, onProgress = () => {}, shouldStop = () => false, fetchImpl, rows = [], onPool = null }) {
+  if (!apiKey && !givenSource) throw new Error('the people data source is not configured on the server');
+  const source = sources.asSource(givenSource || apiKey);
   const companies = parseCompaniesFile(fileBuffer, filename);
-  // Every Apollo call is counted here so the job can show where credits went.
-  const ledger = apollo.newLedger();
+  // Every people-source call is counted here so the job can show where credits went.
+  const ledger = source.newLedger();
   const opts = { ledger, ...(fetchImpl ? { fetchImpl } : {}) };
   // `rows` may be the caller's own array so partial results are downloadable mid-run.
   const state = { total: companies.length, done: 0, found: 0, notFound: 0, noPeople: 0, prospects: 0, errors: 0, current: '', apollo: ledger };
@@ -389,13 +599,13 @@ async function runJob({ apiKey, fileBuffer, filename, params, onProgress = () =>
         matchedBy = 'domain';
       } else if (params.resolve === 'apollo' || params.resolve === 'apollo+search') {
         // Credit modes only: Apollo organization lookup (1 credit per company).
-        ({ organization: org, matchedBy, reason } = await apollo.findOrganization(apiKey, company, opts));
+        ({ organization: org, matchedBy, reason } = await source.findOrganization(company, opts));
       } else {
         // Free modes: find the company website by web search, then let People
         // Search filter by that domain. No Apollo credit is ever spent here.
         const providers = params.searchProviders || [];
         const coName = company['Company Name'] || (company['LinkedIn URL'] ? nameFromLinkedInUrl(company['LinkedIn URL']) : '');
-        if (!providers.length) reason = 'no Website column and web search is not configured - add a Website column (0 credits) or choose Apollo enrichment (1 credit per company)';
+        if (!providers.length) reason = 'no Website column and web search is not configured - add a Website column (0 credits) or choose paid enrichment (1 credit per company)';
         else if (!coName) reason = 'no company name, website or LinkedIn URL';
         else {
           try {
@@ -422,19 +632,35 @@ async function runJob({ apiKey, fileBuffer, filename, params, onProgress = () =>
           params.industries.length && org.industry && !industryMatches(org.industry, params.industries)
             ? `Industry "${org.industry}" not in ICP list`
             : '';
+        // Company-level wishes from the brief: a kind of company not wanted, a size range.
+        const unwanted = notWanted(`${org.industry || ''} | ${org.name || ''}`, params.exclude);
+        const size = unwanted ? { skip: false } : await sizeCheck(org, params, opts);
+        if (unwanted || size.skip) {
+          const status = unwanted ? 'Company type not wanted' : 'Outside company size';
+          const why = unwanted ? `"${unwanted}" is on your not-wanted list (${org.industry || org.name})` : size.reason;
+          logger.info(`[${name}] skipped: ${why}`);
+          rows.push({ ...companyRow(company, status, why, org), name: status });
+          state.skipped = (state.skipped || 0) + 1;
+          state.done++;
+          onProgress(state);
+          continue;
+        }
+        const sizeNote = size.note || '';
         let people, poolNote = '';
         if (params.auto && params.candidatePool) {
           // Whole pool once (0 credits), then only the first batch goes through URL lookup now;
           // later batches are drawn from the pool by the automation rounds.
-          const { pool, expansions } = await searchCandidates(apiKey, org, params, { ...opts, llm: params.llm || null });
+          const { pool, expansions } = await searchCandidates(source, org, params, { ...opts, llm: params.llm || null });
+          // Examine one of each buying role first, not just the top of the priority list.
+          if (params.picker === 'coverage') { const ordered = pickOrder(pool); pool.length = 0; pool.push(...ordered); }
           const batch = pool.splice(0, params.candidatePool);
-          people = await resolvePeople(apiKey, org, batch, params, opts);
+          people = await resolvePeople(source, org, batch, params, opts);
           if (typeof onPool === 'function' && (batch.length || pool.length)) onPool(company, org, pool, expansions);
           poolNote = pool.length ? `${pool.length} more candidate${pool.length === 1 ? '' : 's'} in reserve` : '';
           if (expansions.length) poolNote = [poolNote, `AI added ${expansions.reduce((a, e) => a + e.added.length, 0)} designation variants`].filter(Boolean).join(' · ');
           state.pooled = (state.pooled || 0) + pool.length;
         } else {
-          people = await findPeople(apiKey, org, params, opts);
+          people = await findPeople(source, org, params, opts);
         }
         // By domain the company's own name comes back on each person.
         if (!org.id && people.length && people[0].apolloOrgName && !company['Company Name']) org.name = people[0].apolloOrgName;
@@ -444,15 +670,15 @@ async function runJob({ apiKey, fileBuffer, filename, params, onProgress = () =>
           // them apart, so the row says what actually happened.
           let known = !!org.id, anyone = null;
           if (!org.id) {
-            try { const probe = await apollo.searchPeople(apiKey, org, { titles: [], locations: [], perPage: 1 }, opts); anyone = probe.total; known = probe.total > 0 || probe.people.length > 0; if (known && probe.people[0] && probe.people[0].company) org.name = company['Company Name'] || probe.people[0].company; } catch (err) { logger.warn(`    probe for ${org.domain} failed: ${err.message}`); }
+            try { const probe = await source.searchPeople(org, { titles: [], locations: [], perPage: 1 }, opts); anyone = probe.total; known = probe.total > 0 || probe.people.length > 0; if (known && probe.people[0] && probe.people[0].company) org.name = company['Company Name'] || probe.people[0].company; } catch (err) { logger.warn(`    probe for ${org.domain} failed: ${err.message}`); }
           }
           const why = known
-            ? `Apollo lists ${anyone != null ? anyone + ' people' : 'people'} for ${org.domain || org.name}, but none with the searched designations in the chosen geography`
-            : `Apollo has no people under the domain ${org.domain} - check the website domain Apollo shows for this company and paste that`;
+            ? `The database lists ${anyone != null ? anyone + ' people' : 'people'} for ${org.domain || org.name}, but none with the searched designations in the chosen geography`
+            : `The database has no people under the domain ${org.domain} - check the company's website domain and paste that`;
           rows.push({ ...companyRow(company, known ? 'No people found' : 'Company not found', [industryNote, why].filter(Boolean).join('; '), org), name: known ? 'No people found' : 'Company not found' });
           if (known) state.noPeople++; else state.notFound++;
         } else {
-          people.forEach((p, i) => rows.push({ ...companyRow(company, 'Found', industryNote, org), ...p, note: [p.note, industryNote].filter(Boolean).join('; '), rank: i + 1, ...(i === 0 && poolNote ? { poolNote } : {}) }));
+          people.forEach((p, i) => rows.push({ ...companyRow(company, 'Found', [industryNote, sizeNote].filter(Boolean).join('; '), org), ...p, note: [p.note, industryNote, sizeNote].filter(Boolean).join('; '), rank: i + 1, ...(i === 0 && poolNote ? { poolNote } : {}) }));
           state.found++;
           state.prospects += people.length;
           logger.info(`[${name}] ${people.length} people: ${people.map((p) => `${p.name} (${p.title})`).join('; ')}`);
@@ -462,7 +688,7 @@ async function runJob({ apiKey, fileBuffer, filename, params, onProgress = () =>
       logger.error(`[${name}] error: ${err.message}`);
       rows.push({ ...companyRow(company, 'Error', err.message), name: 'Error' });
       state.errors++;
-      if (/rejected the API key|plan/i.test(err.message)) {
+      if (source.isFatal(err)) {
         state.fatal = err.message;
         break;
       }
@@ -500,7 +726,7 @@ function sortRowsByActivity(rows) {
 // the profile (no data API has it). Company Status / Note explain rows
 // with nothing found. Nothing else, and never emails or phone numbers.
 const OUTPUT_COLUMNS = [
-  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Designation Source', 'titleSource'], ['Apollo Designation', 'apolloTitle'], ['Location', 'location'],
+  ['Company', 'company'], ['Company Status', 'companyStatus'], ['Name', 'name'], ['Designation', 'title'], ['Buying Role', 'buyingRole'], ['ICP Fit', 'icpFit'], ['Fit Reason', 'fitReason'], ['Designation Source', 'titleSource'], ['Verified On', 'checkedAt'], ['Employer Check', 'employerCheck'], ['Verification', 'verification'], ['Verification Note', 'verificationNote'], ['Evidence', 'evidenceText'], ['Listed Designation', 'apolloTitle'], ['Location', 'location'],
   ['LinkedIn URL', 'profileUrl'], ['Activity', 'activity'], ['Activity Proof', 'activityProof'], ['Activity Note', 'activityReason'], ['Last Activity', 'activityDate'], ['Connections', 'connections'], ['Followers', 'followers'],
   ['Note', 'note'], ['Company Website', 'companyWebsite'], ['Company LinkedIn URL', 'companyUrl']
 ];
@@ -510,7 +736,37 @@ function csvEscape(v) {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+// Verification state is derived from the row at write time, so an export is never stale.
+// The Evidence cell quotes what a source showed, where and when.
+function evidenceText(r) {
+  return (r.evidence || []).map((e) => `"${e.quote}" - ${e.url} (${e.provider}, ${e.date}; shows ${e.claims.join(', ')})`).join(' | ');
+}
+// Derived columns, computed from the row each time it is shown or exported:
+// verification state, ICP fit with its reason, and the evidence text.
+function stampRow(r) {
+  verify.stamp(r);
+  r.evidenceText = evidenceText(r);
+  r.icpFit = ''; r.fitReason = ''; r.buyingRole = '';
+  if (verify.isPerson(r) && r.title) r.buyingRole = picker.buyingRole(r.title, r.icpRole).label;
+  if (r.priority == null) { const m = String(r.icpLabel || r.match || '').match(/Priority (\d+)/); if (m) r.priority = parseInt(m[1], 10); }
+  if (verify.isPerson(r) && r.title && (r.searchTitles || []).length) {
+    const f = fitOf(r.title, { titles: r.searchTitles, role: r.icpRole, label: r.icpLabel || r.match, exclude: r.exclude }, r.employees);
+    r.icpFit = f.fit;
+    r.fitReason = f.kind === 'exact' ? `${f.reason}; reads as ${roles.describe(roles.read(r.title))}` : f.reason;
+  }
+  return r;
+}
+const stamped = (rows) => rows.map(stampRow);
+
+// People in the order they should be kept or examined: one of each buying
+// role first, best score first (see picker.js). Scores use the rows' current
+// fit, verification and activity.
+function pickOrder(people, opts) {
+  return picker.order(people.map(stampRow), opts);
+}
+
 function toCsv(rows) {
+  rows = stamped(rows);
   const lines = [OUTPUT_COLUMNS.map(([h]) => csvEscape(h)).join(',')];
   for (const r of rows) lines.push(OUTPUT_COLUMNS.map(([, k]) => csvEscape(k === '_manual' ? '' : r[k])).join(','));
   return lines.join('\r\n') + '\r\n';
@@ -519,6 +775,7 @@ function toCsv(rows) {
 // Same columns as the CSV, as an .xlsx workbook (sheet "Prospects") so the
 // output can be handed over as Excel without a conversion step.
 function toXlsx(rows) {
+  rows = stamped(rows);
   const headers = OUTPUT_COLUMNS.map(([h]) => h);
   const data = rows.map((r) => Object.fromEntries(OUTPUT_COLUMNS.map(([h, k]) => [h, k === '_manual' ? '' : r[k] == null ? '' : r[k]])));
   const sheet = XLSX.utils.json_to_sheet(data, { header: headers });
@@ -532,6 +789,7 @@ function toXlsx(rows) {
 // Tab-separated, no quoting (tabs/newlines inside a cell become spaces):
 // pastes straight into a spreadsheet, one cell per column.
 function toTsv(rows) {
+  rows = stamped(rows);
   const cell = (v) => String(v ?? '').replace(/[\t\r\n]+/g, ' ');
   const lines = [OUTPUT_COLUMNS.map(([h]) => h).join('\t')];
   for (const r of rows) lines.push(OUTPUT_COLUMNS.map(([, k]) => cell(k === '_manual' ? '' : r[k])).join('\t'));
@@ -546,4 +804,4 @@ function exportRows(rows, format) {
   return { buffer: Buffer.from(toCsv(rows), 'utf8'), contentType: 'text/csv; charset=utf-8', extension: 'csv' };
 }
 
-module.exports = { runJob, searchCandidates, resolvePeople, verifyTitle, personKey, companyRow, sortRowsByActivity, toTsv, titleMatches, excludedTitle, toCsv, toXlsx, exportRows, industryMatches, parseGeography, parseIcp, expandKeywords, findPeople, GEO_ALIASES, OUTPUT_COLUMNS };
+module.exports = { stampRow, fitOf, pickOrder, notWanted, parseSize, sizeCheck, learnTitles, runJob, searchCandidates, resolvePeople, verifyTitle, applyProfileFacts, disqualified, personKey, companyRow, sortRowsByActivity, toTsv, titleMatches, excludedTitle, toCsv, toXlsx, exportRows, industryMatches, parseGeography, parseIcp, expandKeywords, findPeople, GEO_ALIASES, OUTPUT_COLUMNS };

@@ -61,11 +61,142 @@ every company, for every project:
    company whose reserve runs out says so; **Next round** appears only when
    a company is still short with people left in reserve.
 
+**People who have left are flagged.** When the activity check fetches a
+profile, its current position is compared with the company (display name,
+the name the people source uses, the website's domain label, and the name's
+acronym). A current position at another employer marks the row LEFT COMPANY
+with the new employer in the Note; the automation never keeps such a row,
+and the new job title is not written as the designation. A profile that
+names no employer is left as is. "Employer Check" in the export says what
+was found, and "Verified On" carries the date the designation was last seen
+on LinkedIn (web-search result or profile).
+
+**Every person row has a verification state** ("Verification" and
+"Verification Note" in the export, a tag on the page):
+
+- **Verified** - the LinkedIn profile was read in the last 90 days and shows
+  a current position at this company with an in-ICP designation.
+- **Likely** - a LinkedIn search result showed the designation and the
+  employer, but the profile was not read (or the read is older than 90 days).
+- **Unverified** - the designation or employer comes only from the database,
+  or there is no LinkedIn URL / full name.
+- **Rejected** - the person has left the company or is outside the ICP.
+
+Verified needs the activity check, because that is the step that reads the
+profile. The state is derived from the row each time it is shown or
+exported.
+
+**Cost per verified person.** The job counts what it spends in units (web
+searches by provider, people-source credits, profile/activity actor runs,
+AI calls), on the job as a whole and on each person. The page shows the
+estimated spend and the spend per verified person: all spend, including on
+people who were examined and dropped, divided by the Verified rows. Unit
+prices are estimates in `playwright-scraper/src/costs.js`; set `COST_RATES`
+(JSON, USD per unit) to your real prices, for example
+`{"webSearch":{"serper":0.0003},"enrichCredit":0.02,"actorRun":0.004}`.
+Cost is shown on the page only and is never written to the export.
+
+**Web research fills what the people source leaves short.** When a company
+has fewer candidates than the run needs, the app searches the web for people
+with the searched designations at that company, at most
+`RESEARCH_MAX_SEARCHES` queries per company (default 3; 0 turns it off). A
+person is kept only when the search result itself shows a personal LinkedIn
+profile, a designation that is one of those searched, and the company in the
+result's own title line; a location shown outside the chosen geography drops
+the person. People the source already listed are not added twice. Such rows
+say "found by web research" in the Note, start as Likely, and the "Evidence"
+column quotes the result, its URL, the provider and the date. A company the
+source fills completely costs no research queries.
+
+**ICP fit: titles are read, not just matched.** Each title is read into a
+job function and a seniority level (`playwright-scraper/src/roles.js`), so
+"Head - IT", "GM IT", "IT Head" and "General Manager (IT)" are all IT at
+Head / Director level; the Indian ladder (GM, DGM, AGM, AVP) is built in.
+Each priority group you type becomes a role: the functions its titles cover,
+each with its own seniority range. A person then fits a group either
+exactly (their title contains a listed designation, fit 100) or by role
+(their title is not listed but reads as the same function inside that
+function's range, fit 85; one level above, fit 75). Role fits are taken
+only on the wider "similar titles" search, never for an excluded title
+(assistant, deputy, trainee...), never below the group's lowest level, and
+never for a title the reader is unsure about. The reserve stays in priority
+order, a role fit for Priority 1 ahead of a listed Priority 2. "ICP Fit"
+and "Fit Reason" in the export say how each person was judged, in words.
+`ROLE_MATCHING=0` on the server keeps to listed designations only.
+
+**AI model: Claude.** Set `ANTHROPIC_API_KEY` on the server to turn it on
+(`playwright-scraper/src/ai.js`, official Anthropic SDK). `AI_MODEL` picks
+the model (default `claude-opus-5-5`; `claude-haiku-5-5` costs far less and
+is worth trying for these short calls) and `AI_EFFORT` the effort (default
+`low`). Every call returns JSON in a fixed schema, and each value is checked
+by the app's own rules before use. It does two things:
+- reads designations the rules cannot read ("HRBP", "Site Leader") into a
+  department and seniority, in batches, each title asked once per server
+  run (`src/titleai.js`). Such readings say "(read by AI)" in Fit Reason;
+- fills what the rules missed in a customer description.
+Without the key both stay rules-only. AI spend is counted from tokens in
+the cost per verified person (`aiInputPerMTok` / `aiOutputPerMTok` in
+`COST_RATES`, defaults are the claude-opus-5-5 list prices).
+
+**Company size and "not wanted" words filter the run.** Company size
+("50-1000", "500+", "-50") skips a company whose headcount is outside the
+range, with a "Outside company size" row saying the number and where it
+came from. The headcount is the one the people source gives; when it gives
+none and a web search key exists, one query reads the size shown on the
+company's LinkedIn page. A company whose size cannot be found is kept and
+its rows say the filter was not applied. "Not wanted" words (for example
+`consultants, agencies`) drop a person whose designation contains the word
+(singular or plural), also when LinkedIn later shows such a designation,
+and skip a company whose industry or name contains it. Both come from the
+description box or the Advanced fields; a project can set `companySize` and
+`exclude` too.
+
+**The data supplier is never named to a customer.** The supplier's name
+stays in server code and settings. `playwright-scraper/src/brand.js` is the
+boundary: every JSON reply has supplier-named keys and modes renamed, the
+supplier's error messages are reworded before they reach a row or the
+screen, the sheet column is "Listed Designation", and the paid lookup modes
+are called `enrich` / `enrich+search`. Server logs and environment
+variables (`APOLLO_API_KEY`) still use the real name.
+
+**Describe your customer in your own words.** The "Describe your customer"
+box at the top of a new run takes a plain description ("We sell fleet
+tracking to logistics companies in South India. Reach the operations and
+fleet heads, 3 people per company"). `playwright-scraper/src/brief.js`
+reads it into industries, region, the buying departments with the
+seniority written next to each, and people per company, then writes the
+priority groups of designations (decision-makers first, managers second).
+The screen shows back what was understood, marks every part it assumed,
+and asks about what is missing (which department buys, where, how
+senior); an answer is added to the description and it is read again.
+"Use this for the run" fills the region and designation fields of a
+custom run; nothing is searched before that. Reading is by rules, so it
+works without an AI key; with `GROQ_API_KEY` set the model fills only
+what the rules left empty, and a region or designation it offers is used
+only if the app's own readers understand it. Company size and "not
+wanted" words are shown but do not filter anything yet.
+
+**People are picked to cover the buying group.** Each person has a buying
+role: their job function and tier ("IT decision-maker" for Head / Director
+and above, "IT manager", "IT staff"), shown in the "Buying Role" column.
+The picker (`playwright-scraper/src/picker.js`) takes the best person of
+each role first, then the second best of each, so four slots at a company
+with IT and Finance people give an IT decision-maker and a Finance
+decision-maker before a second IT head. "Best" is a score: ICP fit, less
+10 for each priority step, plus 10 if Verified or 5 if Likely, plus 6 for
+HIGH or 3 for MEDIUM activity. It decides three things: which candidates
+are examined first, which people a plain run keeps (it looks at up to
+three times the number asked for, at 0 credits, and keeps the best
+spread), and which HIGH/MEDIUM people the automation keeps. A company with
+one role only is simply best score first. The points are rules, not
+measured weights. `PICKER=priority` on the server goes back to
+priority-list order.
+
 **Designations are never invented.** The Designation column carries what
 LinkedIn shows: the web-search result title when the profile is found,
 replaced by the profile's current position once the activity check has
 fetched it. Apollo's title is only the search key and sits in its own
-"Apollo Designation" column; "Designation Source" says which it was. The
+"Listed Designation" column; "Designation Source" says which it was. The
 LinkedIn-seen title is re-checked against the designations searched (typed
 plus AI variants, same exclusions): someone whose LinkedIn says "Sales
 Executive" while Apollo said "CEO" is dropped, not written out (flagged
@@ -344,3 +475,18 @@ Never commit API keys, LinkedIn session cookies, or database passwords to
 this repo. Everything sensitive goes through Render's environment variable
 UI (`sync: false` fields in `render.yaml`) or n8n's own Credentials store,
 never into a tracked file.
+
+### Customer screen
+
+The web page now opens on the customer screen (`web/src/pages/Product.jsx`, styles in `web/src/product.css`):
+a three-step search (describe your customer, add companies, review), live progress, and results
+with search, filters, sorting and a "why this person" panel that shows the fit, what was confirmed
+and the evidence. The older screens are still there under "Team view" at the bottom of the page.
+
+### Landing and pricing pages
+
+A new visitor sees the landing page first (`web/src/pages/Landing.jsx`, styles in `web/src/landing.css`);
+"Pricing" opens the pricing page (`#pricing`). "Start free" opens the product, and the browser remembers
+that choice. Plans, prices, the comparison table and the questions are all in `web/src/lib/plans.js`.
+**The prices and plan limits there are placeholders** - set the real ones before launch. Nothing charges
+money yet, and there is no login.

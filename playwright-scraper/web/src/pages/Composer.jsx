@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { icpGroups, typedToCsv } from '../lib/icp.js';
 import { useToast } from '../components/ui.jsx';
+import { api } from '../lib/api.js';
 
 const GEO = ['South India', 'North India', 'India', 'US', 'UK', 'UAE', 'GCC', 'APAC', 'Europe'];
 
@@ -27,17 +28,76 @@ function DesignationPanel({ icp }) {
 }
 
 // Per-project form memory lives in localStorage under form.<slug>.<field>.
-const FIELDS = ['geography', 'icp', 'count', 'pool', 'label'];
+const FIELDS = ['geography', 'icp', 'count', 'pool', 'label', 'size', 'exclude'];
 const key = (slug, f) => `form.${slug}.${f}`;
 const read = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const write = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 const del = (k) => { try { localStorage.removeItem(k); } catch {} };
 
+// "Describe your customer": the description is read on the server into
+// designations, region and count; what was understood is shown back, with
+// questions for what is missing. An answer is added to the description and
+// it is read again. Nothing is searched until the user presses Find prospects.
+function BriefCard({ onUse }) {
+  const toast = useToast();
+  const [text, setText] = useState(() => read('form.brief') || '');
+  const [p, setP] = useState(null);
+  const [busy, setBusy] = useState(false);
+  async function understand(t = text) {
+    if (!t.trim()) return;
+    setBusy(true);
+    try { setP(await api.brief(t)); write('form.brief', t); } catch (e) { toast(e.message, 'err'); } finally { setBusy(false); }
+  }
+  function answer(add) { const t = text.trim().replace(/[.\s]*$/, '.') + ' ' + add; setText(t); understand(t); }
+  return (
+    <div className="card" style={{ gridColumn: '1 / -1' }}>
+      <div className="head"><h2>Describe your customer</h2><span className="hint" style={{ margin: 0 }}>in your own words</span></div>
+      <div className="body">
+        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder={'Example: We sell fleet tracking to logistics companies in South India. Reach the operations and fleet heads, 3 people per company.'} style={{ minHeight: 84, fontSize: 14 }} />
+        <div className="row" style={{ marginTop: 8 }}>
+          <button className="btn" disabled={busy || !text.trim()} onClick={() => understand()}>{busy ? <><i className="spin" /> Reading…</> : 'Understand'}</button>
+          <span className="hint">Say what you sell, which companies, which people and where. Or skip this and choose a project below.</span>
+        </div>
+        {p && (
+          <div className="panel">
+            <div className="panel-h">What I understood <span className="hint" style={{ margin: 0 }}>{p.by === 'rules' ? 'read by rules' : `read by rules, AI filled: ${p.aiFilled.join(', ')}`}</span></div>
+            {p.understood.map((u) => (
+              <div key={u.label} style={{ marginTop: 6, fontSize: 13.5 }}>
+                <b>{u.label}:</b> {u.value} {u.assumed && <span className="chip" style={{ borderColor: 'var(--warn, #b7791f)', color: 'var(--warn, #b7791f)' }}>assumed</span>}
+                {u.note && <span className="hint" style={{ marginLeft: 4 }}>({u.note})</span>}
+              </div>
+            ))}
+            {p.groups.map((g) => (
+              <div className="pgroup" key={g.priority}>
+                <span className="pn">P{g.priority}</span><b style={{ fontSize: 12.5, marginRight: 6 }}>{g.label}</b>
+                {g.titles.slice(0, 10).map((t) => <span className="chip" key={t}>{t}</span>)}
+                {g.titles.length > 10 && <span className="hint">+{g.titles.length - 10} more</span>}
+              </div>
+            ))}
+            {p.questions.map((q) => (
+              <div key={q.id} style={{ marginTop: 12 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>{q.question}</div>
+                <div className="hint">{q.why}</div>
+                <div>{q.options.map((o) => <span key={o.label} className="chip btn-chip" onClick={() => answer(o.add)}>{o.label}</span>)}</div>
+              </div>
+            ))}
+            <div className="row" style={{ marginTop: 12 }}>
+              <button className="btn" disabled={!p.ready} onClick={() => onUse(p)}>Use this for the run</button>
+              <span className="hint">{p.ready ? (p.questions.length ? 'You can use it as it is; the parts marked "assumed" stay as shown.' : 'You can still edit the designations under Advanced.') : 'Answer the question above first.'}</span>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
 export default function Composer({ presets, serverInfo, onStarted, startJob, running }) {
   const toast = useToast();
   const [slug, setSlug] = useState(() => read('form.presetSlug') || '');
   const preset = presets.find((p) => p.slug === slug) || null;
-  const [form, setForm] = useState({ geography: '', icp: '', count: '4', pool: '7', label: '', resolve: 'search' });
+  const [form, setForm] = useState({ geography: '', icp: '', count: '4', pool: '7', label: '', resolve: 'search', size: '', exclude: '' });
   const [typed, setTyped] = useState('');
   const [file, setFile] = useState(null);
   const [auto, setAuto] = useState(true);
@@ -48,13 +108,19 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
   // load a project: saved edits for that project, else its server defaults
   function load(p, fresh = false) {
     if (!p) return;
-    const d = { geography: p.geography || '', icp: p.icp || '', count: String(p.peoplePerCompany || 4), pool: String(p.candidatePool || 7), label: p.name };
+    const d = { geography: p.geography || '', icp: p.icp || '', count: String(p.peoplePerCompany || 4), pool: String(p.candidatePool || 7), label: p.name, size: p.companySize || '', exclude: p.exclude || '' };
     const next = {};
     for (const f of FIELDS) { const s = fresh ? null : read(key(p.slug, f)); next[f] = s != null ? s : d[f]; }
     setForm((o) => ({ ...o, ...next }));
   }
   useEffect(() => { if (preset) { const snap = JSON.stringify([preset.geography, preset.icp, preset.peoplePerCompany]); const old = read('form.presetSnapshot'); const changed = old && old !== snap; if (changed) { for (const f of FIELDS) del(key(preset.slug, f)); toast(`${preset.name} was updated on the server - settings refreshed.`); } write('form.presetSnapshot', snap); load(preset, !!changed); } }, [slug, presets.length]); // eslint-disable-line
   function pick(s) { setSlug(s); write('form.presetSlug', s); }
+  // A described customer becomes a custom run: no project, fields as understood.
+  function useBrief(p) {
+    pick('');
+    setForm((o) => ({ ...o, geography: p.geography, icp: p.icp, size: p.size || '', exclude: p.excludeText || '', count: String(p.peoplePerCompany || o.count || 4), label: '' }));
+    toast('Designations and region filled in. Add the companies and press Find prospects.', 'ok');
+  }
   function set(f, v) { setForm((o) => ({ ...o, [f]: v })); if (preset && FIELDS.includes(f)) write(key(preset.slug, f), v); }
   const edited = preset && (form.geography !== (preset.geography || '') || form.icp !== (preset.icp || '') || String(form.count) !== String(preset.peoplePerCompany || 4));
 
@@ -71,7 +137,8 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
     setStarting(true);
     try {
       const upload = typedInfo.count ? new File([typedInfo.csv], 'pasted-companies.csv', { type: 'text/csv' }) : file;
-      const base = { filename: upload.name, label: form.label || (preset ? `${preset.name} - ${upload.name}` : upload.name), resolve: form.resolve, auto: auto ? '1' : '0', pool: String(pool) };
+      const extra = { ...(form.size.trim() ? { size: form.size.trim() } : {}), ...(form.exclude.trim() ? { exclude: form.exclude.trim() } : {}) };
+      const base = { ...extra, filename: upload.name, label: form.label || (preset ? `${preset.name} - ${upload.name}` : upload.name), resolve: form.resolve, auto: auto ? '1' : '0', pool: String(pool) };
       const params = preset
         ? { ...base, preset: preset.slug, ...(edited ? { geography: form.geography, icp: form.icp, count: String(keep) } : {}) }
         : { ...base, geography: form.geography, icp: form.icp, count: String(keep), activity: '1', scheme: 'standard' };
@@ -85,6 +152,7 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
 
   return (
     <section className="composer">
+      <BriefCard onUse={useBrief} />
       <div className="card">
         <div className="head"><h2>Client project</h2>{preset && <button className="btn ghost sm" onClick={() => { for (const f of FIELDS) del(key(preset.slug, f)); load(preset, true); }}>Reset to defaults</button>}</div>
         <div className="body">
@@ -101,23 +169,27 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
             <div className="field"><label>People to keep per company</label><input className="input" type="number" min="1" max="25" value={form.count} onChange={(e) => set('count', e.target.value)} /><div className="hint">Final list: this many active people (HIGH + MEDIUM).</div></div>
             <div className="field"><label>People checked per round</label><input className="input" type="number" min="1" max="25" value={form.pool} disabled={!auto} onChange={(e) => set('pool', e.target.value)} /><div className="hint">Found and checked before keeping the best.</div></div>
           </div>
-          <div className="hint" style={{ opacity: auto ? 1 : 0.5 }}>One click: designations are widened per company{serverInfo && serverInfo.llm ? ' (AI)' : ''}, Apollo lists everyone who matches (priority 1 first, 0 credits) into a reserve, then {pool} at a time get a LinkedIn link and an activity check until {keep} active people (HIGH first, then MEDIUM) are kept. The rounds continue by themselves while the reserve lasts.</div>
+          <div className="hint" style={{ opacity: auto ? 1 : 0.5 }}>One click: designations are widened per company{serverInfo && serverInfo.llm ? ' (AI)' : ''}, everyone who matches is listed (priority 1 first, 0 credits) into a reserve, then {pool} at a time get a LinkedIn link and an activity check until {keep} active people (HIGH first, then MEDIUM) are kept. The rounds continue by themselves while the reserve lasts.</div>
           <DesignationPanel icp={form.icp} />
           <details style={{ marginTop: 12 }}>
-            <summary>Advanced: region, designations text, LinkedIn link lookup</summary>
+            <summary>Advanced: region, designations text, company size, not wanted, LinkedIn link lookup</summary>
             <div className="field"><label>Region of the person</label><textarea value={form.geography} onChange={(e) => set('geography', e.target.value)} placeholder="South India" style={{ minHeight: 44 }} />
               <div>{GEO.map((g) => <span key={g} className="chip btn-chip" onClick={() => set('geography', form.geography.trim() ? form.geography.trim() + '; ' + g : g)}>{g}</span>)}</div>
               <div className="hint">Empty = anywhere.</div></div>
             <div className="field"><label>Designations <small>industries; Priority 1 titles &gt; Priority 2 &gt; Priority 3</small></label><textarea value={form.icp} onChange={(e) => set('icp', e.target.value)} placeholder="Healthcare; CIO, COO > Head of IT > IT Manager" /><div className="hint">Commas between titles, <code>&gt;</code> between priority groups. Priority 1 is searched first.</div></div>
+            <div className="grid2">
+              <div className="field"><label>Company size <small>employees</small></label><input className="input" value={form.size} onChange={(e) => set('size', e.target.value)} placeholder="50-1000, 500+ or -50" /><div className="hint">Companies outside this are skipped. Empty = any size.</div></div>
+              <div className="field"><label>Not wanted <small>words</small></label><input className="input" value={form.exclude} onChange={(e) => set('exclude', e.target.value)} placeholder="consultants, agencies" /><div className="hint">Left out when the designation, industry or company name contains the word.</div></div>
+            </div>
             <div className="field"><label>LinkedIn link lookup</label>
               <select className="input" value={form.resolve} onChange={(e) => set('resolve', e.target.value)}>
-                <option value="search">Free (recommended) · 0 Apollo credits</option>
+                <option value="search">Free (recommended) · 0 credits</option>
                 <option value="none">Names and designations only · no LinkedIn link</option>
-                <option value="apollo+search">Apollo enrichment, then free lookup · 1 credit per person</option>
-                <option value="apollo">Apollo enrichment only · 1 credit per person</option>
+                <option value="enrich+search">Paid enrichment, then free lookup · 1 credit per person</option>
+                <option value="enrich">Paid enrichment only · 1 credit per person</option>
               </select>
-              <div className="hint" style={{ color: form.resolve.startsWith('apollo') ? 'var(--bad)' : undefined }}>{form.resolve === 'search' ? 'People from Apollo search (0 credits); LinkedIn link found by web search (0 credits).' : form.resolve === 'none' ? 'Names and designations only. 0 credits.' : 'Apollo enrichment costs 1 credit per person.'}</div>
-              {serverInfo && !serverInfo.searchProviders?.length && <div className="hint" style={{ color: 'var(--bad)' }}>Web search is not configured on the server (SERPER_API_KEY or similar). Runs will fail rather than spend Apollo credits.</div>}
+              <div className="hint" style={{ color: form.resolve.startsWith('enrich') ? 'var(--bad)' : undefined }}>{form.resolve === 'search' ? 'People from the database search (0 credits); LinkedIn link found by web search (0 credits).' : form.resolve === 'none' ? 'Names and designations only. 0 credits.' : 'Paid enrichment costs 1 credit per person.'}</div>
+              {serverInfo && !serverInfo.searchProviders?.length && <div className="hint" style={{ color: 'var(--bad)' }}>Web search is not configured on the server (SERPER_API_KEY or similar). Runs will fail rather than spend credits.</div>}
             </div>
           </details>
         </div>
@@ -139,7 +211,7 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
           </details>
           <div className="row" style={{ marginTop: 14 }}>
             <button className="btn lg" disabled={!canRun} onClick={run}>{starting ? <><i className="spin" /> Starting…</> : '▶ Find prospects'}</button>
-            {!preset && !form.icp.trim() && <span className="hint">Choose a project first.</span>}
+            {!preset && !form.icp.trim() && <span className="hint">Describe your customer or choose a project first.</span>}
           </div>
           <label className="check"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /><span>Automatic: check LinkedIn activity and keep only the active people <small>({pool} checked → {keep} kept, up to 2 rounds)</small></span></label>
         </div>

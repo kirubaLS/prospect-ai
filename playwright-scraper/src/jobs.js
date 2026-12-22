@@ -12,6 +12,7 @@ const research = require('./research');
 const fit = require('./fit');
 const roles = require('./roles');
 const picker = require('./picker');
+const titleai = require('./titleai');
 const websearch = require('./websearch');
 const llm = require('./llm');
 const { nameFromLinkedInUrl, parseCompaniesFile } = require('./files');
@@ -148,7 +149,64 @@ function excludedTitle(title, patterns = []) {
 // (same function and seniority as the group, see fit.js) or none.
 // group: { titles, role?, label? }
 function fitOf(title, group, employees) {
+  const word = notWanted(title, group.exclude);
+  if (word) return { fit: 0, kind: 'none', reason: `"${String(title).trim()}" contains "${word}", which you asked to leave out` };
   return fit.score(title, group, { exact: titleMatches, excluded: excludedTitle, employees });
+}
+
+// "Not wanted" words from the brief ("consultants", "agencies"): the word a
+// text contains, or null. Whole words only, singular and plural alike.
+function notWanted(text, words) {
+  if (!words || !words.length) return null;
+  const t = String(text || '');
+  for (const w of words) {
+    const k = String(w || '').trim().toLowerCase();
+    if (k.length < 3) continue;
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    const body = /ies$/.test(k) ? `${esc(k.slice(0, -3))}(?:y|ies)` : /y$/.test(k) ? `${esc(k.slice(0, -1))}(?:y|ies)` : /s$/.test(k) && !/ss$/.test(k) ? `${esc(k.slice(0, -1))}(?:s|es)?` : `${esc(k)}(?:s|es)?`;
+    if (new RegExp(`(^|[^a-z0-9])${body}($|[^a-z0-9])`, 'i').test(t)) return k;
+  }
+  return null;
+}
+
+// "50-1000" / "500+" / "-50" -> { min, max } (null when empty or unreadable)
+function parseSize(text) {
+  const t = String(text || '').replace(/[,\s]/g, '');
+  let m;
+  if ((m = /^(\d+)(?:-|to)(\d+)$/i.exec(t))) return { min: +m[1], max: +m[2] };
+  if ((m = /^(\d+)\+$/.exec(t)) || (m = /^>=?(\d+)$/.exec(t))) return { min: +m[1], max: null };
+  if ((m = /^-(\d+)$/.exec(t)) || (m = /^<=?(\d+)$/.exec(t))) return { min: null, max: +m[1] };
+  return null;
+}
+const sizeLabel = (s) => (s.min != null && s.max != null ? `${s.min} to ${s.max}` : s.min != null ? `${s.min} or more` : `up to ${s.max}`) + ' employees';
+
+// Is the company outside the size asked for? Uses the headcount the people
+// source gave; when it gave none and a web search key exists, one query
+// reads the size the company's LinkedIn page states. A company whose size
+// cannot be found is kept, and its rows say so.
+// Returns { skip, reason?, note? }.
+async function sizeCheck(org, params, opts) {
+  const want = params.companySize;
+  if (!want || (want.min == null && want.max == null)) return { skip: false };
+  let lo = org.employees > 0 ? org.employees : null, hi = lo, from = 'the database';
+  if (lo == null && (params.searchProviders || []).length) {
+    try {
+      const found = await websearch.findCompanySize(org, params.searchProviders, { fetchImpl: opts.fetchImpl, counter: opts.ledger });
+      if (found) { lo = found.min; hi = found.max == null ? Infinity : found.max; from = 'its LinkedIn page'; if (org.employees == null && Number.isFinite(hi)) org.employees = Math.round((lo + hi) / 2); }
+    } catch (err) { if (!err.quota) throw err; }
+  }
+  if (lo == null) return { skip: false, note: `company size not found, so the ${sizeLabel(want)} filter was not applied` };
+  const shown = lo === hi ? `${lo}` : Number.isFinite(hi) ? `${lo}-${hi}` : `${lo}+`;
+  // outside only when the whole stated range is outside what was asked
+  const tooSmall = want.min != null && hi < want.min;
+  const tooBig = want.max != null && lo > want.max;
+  if (tooSmall || tooBig) return { skip: true, reason: `${shown} employees (from ${from}); you asked for ${sizeLabel(want)}` };
+  return { skip: false };
+}
+
+// AI reading for titles the rules cannot read (titleai.js); a no-op without an AI key.
+async function learnTitles(titles, params, opts = {}) {
+  if (params && params.ai && (params.ai.configured || params.ai.client)) await titleai.learn(titles, params.ai, { counter: opts.ledger });
 }
 
 function sanitize(p, org, tier, icpHit) {
@@ -208,6 +266,7 @@ async function searchCandidates(src, org, params, opts = {}) {
         let group = params.priorities[i];
         const tier = { label: `Priority ${i + 1}`, priority: i + 1 };
         // The role is read from the designations the user typed, not from AI variants.
+        if (params.roleMatching) await learnTitles(params.priorities[i], params, opts);
         const role = params.roleMatching ? fit.roleOf(params.priorities[i], tier.label) : null;
         if (!includeSimilar && opts.llm && opts.llm.configured) {
           const ex = await llm.expandTitles({ company: org.name, industry: org.industry, titles: group, priority: i + 1 }, opts.llm, { fetchImpl: opts.fetchImpl, counter: opts.ledger });
@@ -220,13 +279,14 @@ async function searchCandidates(src, org, params, opts = {}) {
         const fresh = people.filter((p) => p.name && !seen.has(keyOf(p)));
         // Listed designations first; on the wider pass, also people whose title
         // is not listed but reads as the same role (function + seniority).
-        const judged = fresh.map((p) => ({ p, f: fitOf(p.title, { titles: group, role, label: tier.label }, org.employees) }));
+        if (role && includeSimilar) await learnTitles(fresh.map((p) => p.title), params, opts); // only the wider pass matches by role
+        const judged = fresh.map((p) => ({ p, f: fitOf(p.title, { titles: group, role, label: tier.label, exclude: params.exclude }, org.employees) }));
         const usable = judged.filter(({ f }) => f.kind === 'exact' || (includeSimilar && f.kind === 'role'))
           .sort((a, b) => b.f.fit - a.f.fit || (SENIORITY_RANK[a.p.seniority] ?? 9) - (SENIORITY_RANK[b.p.seniority] ?? 9));
         for (const { p, f } of usable) {
           if (out.length >= limit) break;
           seen.add(keyOf(p));
-          out.push({ ...sanitize(p, org, tier, true), match: tier.label, searchTitles: group, icpLabel: tier.label, priority: tier.priority, ...(role ? { icpRole: role } : {}), ...(f.kind === 'role' ? { roleMatch: true } : {}) });
+          out.push({ ...sanitize(p, org, tier, true), match: tier.label, searchTitles: group, icpLabel: tier.label, priority: tier.priority, ...(role ? { icpRole: role } : {}), ...(f.kind === 'role' ? { roleMatch: true } : {}), ...(params.exclude && params.exclude.length ? { exclude: params.exclude } : {}) });
         }
         // Titles that fit neither way are never used; a role fit waits for the wider pass.
         for (const { p, f } of judged) if (!seen.has(keyOf(p)) && f.kind === 'none') seen.add(keyOf(p));
@@ -242,14 +302,14 @@ async function searchCandidates(src, org, params, opts = {}) {
       const { people, total } = await source.searchPeople(org, { seniorities: tier.seniorities, titles: tier.titles, locations: params.locations, perPage }, opts);
       logger.info(`    ${tier.label}: ${people.length} returned (${total} in Apollo)`);
       const ranked = people
-        .filter((p) => p.name && !seen.has(keyOf(p)) && !excludedTitle(p.title, titles))
+        .filter((p) => p.name && !seen.has(keyOf(p)) && !excludedTitle(p.title, titles) && !notWanted(p.title, params.exclude))
         .map((p) => ({ p, icp: titles.length ? titleMatches(p.title, titles) : false }))
         .filter(({ icp }) => icp || !titles.length)
         .sort((a, b) => Number(b.icp) - Number(a.icp) || (SENIORITY_RANK[a.p.seniority] ?? 9) - (SENIORITY_RANK[b.p.seniority] ?? 9));
       for (const { p, icp } of ranked) {
         if (out.length >= limit) break;
         seen.add(keyOf(p));
-        out.push({ ...sanitize(p, org, tier, icp), searchTitles: titles });
+        out.push({ ...sanitize(p, org, tier, icp), searchTitles: titles, ...(params.exclude && params.exclude.length ? { exclude: params.exclude } : {}) });
       }
     }
   }
@@ -283,7 +343,7 @@ async function searchCandidates(src, org, params, opts = {}) {
     try {
       researched = await research.findPeople(org, groups, {
         providers, limit: want - out.length, maxSearches: params.researchMaxSearches || 3, locations: params.locations,
-        matches: (title, titles) => fitOf(title, groups.find((g) => g.titles === titles) || { titles }, org.employees).kind !== 'none',
+        matches: (title, titles) => fitOf(title, { ...(groups.find((g) => g.titles === titles) || { titles }), exclude: params.exclude }, org.employees).kind !== 'none',
         isKnown, counter: opts.ledger, fetchImpl: opts.fetchImpl
       });
     } catch (err) {
@@ -323,8 +383,8 @@ function verifyTitle(p, seen, source) {
   if (p.apolloTitle == null) p.apolloTitle = p.title || '';
   if (!t) return true;
   const titles = p.searchTitles || [];
-  if (titles.length && fitOf(t, { titles, role: p.icpRole, label: p.icpLabel }, p.employees).kind === 'none') {
-    p.rejected = `${source} shows "${t}", which is not one of the designations searched (the database listed "${p.apolloTitle}")`;
+  if (titles.length && fitOf(t, { titles, role: p.icpRole, label: p.icpLabel, exclude: p.exclude }, p.employees).kind === 'none') {
+    p.rejected = notWanted(t, p.exclude) ? `${source} shows "${t}", which contains "${notWanted(t, p.exclude)}" - you asked to leave that out` : `${source} shows "${t}", which is not one of the designations searched (the database listed "${p.apolloTitle}")`;
     return false;
   }
   p.title = t;
@@ -414,6 +474,7 @@ function webSearchStep(org, params, opts) {
             p.profileUrl = hit.profileUrl;
             if (hit.location && fields.check('location', hit.location).ok) p.location = hit.location;
             p.resolvedBy = hit.provider;
+            if (p.icpRole) await learnTitles([hit.titleSeen], params, opts);
             if (!verifyTitle(p, hit.titleSeen, 'LinkedIn (web search)')) logger.warn(`    rejected ${p.name}: ${p.rejected}`);
             else if (!hit.titleSeen) p.titleSource = 'Database (LinkedIn result showed no title)';
           } else {
@@ -571,6 +632,20 @@ async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename
           params.industries.length && org.industry && !industryMatches(org.industry, params.industries)
             ? `Industry "${org.industry}" not in ICP list`
             : '';
+        // Company-level wishes from the brief: a kind of company not wanted, a size range.
+        const unwanted = notWanted(`${org.industry || ''} | ${org.name || ''}`, params.exclude);
+        const size = unwanted ? { skip: false } : await sizeCheck(org, params, opts);
+        if (unwanted || size.skip) {
+          const status = unwanted ? 'Company type not wanted' : 'Outside company size';
+          const why = unwanted ? `"${unwanted}" is on your not-wanted list (${org.industry || org.name})` : size.reason;
+          logger.info(`[${name}] skipped: ${why}`);
+          rows.push({ ...companyRow(company, status, why, org), name: status });
+          state.skipped = (state.skipped || 0) + 1;
+          state.done++;
+          onProgress(state);
+          continue;
+        }
+        const sizeNote = size.note || '';
         let people, poolNote = '';
         if (params.auto && params.candidatePool) {
           // Whole pool once (0 credits), then only the first batch goes through URL lookup now;
@@ -603,7 +678,7 @@ async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename
           rows.push({ ...companyRow(company, known ? 'No people found' : 'Company not found', [industryNote, why].filter(Boolean).join('; '), org), name: known ? 'No people found' : 'Company not found' });
           if (known) state.noPeople++; else state.notFound++;
         } else {
-          people.forEach((p, i) => rows.push({ ...companyRow(company, 'Found', industryNote, org), ...p, note: [p.note, industryNote].filter(Boolean).join('; '), rank: i + 1, ...(i === 0 && poolNote ? { poolNote } : {}) }));
+          people.forEach((p, i) => rows.push({ ...companyRow(company, 'Found', [industryNote, sizeNote].filter(Boolean).join('; '), org), ...p, note: [p.note, industryNote, sizeNote].filter(Boolean).join('; '), rank: i + 1, ...(i === 0 && poolNote ? { poolNote } : {}) }));
           state.found++;
           state.prospects += people.length;
           logger.info(`[${name}] ${people.length} people: ${people.map((p) => `${p.name} (${p.title})`).join('; ')}`);
@@ -675,7 +750,7 @@ function stampRow(r) {
   if (verify.isPerson(r) && r.title) r.buyingRole = picker.buyingRole(r.title, r.icpRole).label;
   if (r.priority == null) { const m = String(r.icpLabel || r.match || '').match(/Priority (\d+)/); if (m) r.priority = parseInt(m[1], 10); }
   if (verify.isPerson(r) && r.title && (r.searchTitles || []).length) {
-    const f = fitOf(r.title, { titles: r.searchTitles, role: r.icpRole, label: r.icpLabel || r.match }, r.employees);
+    const f = fitOf(r.title, { titles: r.searchTitles, role: r.icpRole, label: r.icpLabel || r.match, exclude: r.exclude }, r.employees);
     r.icpFit = f.fit;
     r.fitReason = f.kind === 'exact' ? `${f.reason}; reads as ${roles.describe(roles.read(r.title))}` : f.reason;
   }
@@ -729,4 +804,4 @@ function exportRows(rows, format) {
   return { buffer: Buffer.from(toCsv(rows), 'utf8'), contentType: 'text/csv; charset=utf-8', extension: 'csv' };
 }
 
-module.exports = { stampRow, fitOf, pickOrder, runJob, searchCandidates, resolvePeople, verifyTitle, applyProfileFacts, disqualified, personKey, companyRow, sortRowsByActivity, toTsv, titleMatches, excludedTitle, toCsv, toXlsx, exportRows, industryMatches, parseGeography, parseIcp, expandKeywords, findPeople, GEO_ALIASES, OUTPUT_COLUMNS };
+module.exports = { stampRow, fitOf, pickOrder, notWanted, parseSize, sizeCheck, learnTitles, runJob, searchCandidates, resolvePeople, verifyTitle, applyProfileFacts, disqualified, personKey, companyRow, sortRowsByActivity, toTsv, titleMatches, excludedTitle, toCsv, toXlsx, exportRows, industryMatches, parseGeography, parseIcp, expandKeywords, findPeople, GEO_ALIASES, OUTPUT_COLUMNS };

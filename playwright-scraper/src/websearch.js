@@ -278,4 +278,47 @@ async function findCompanyDomain(company, providers, opts = {}) {
   return null;
 }
 
-module.exports = { findProfile, findCompanyDomain, providersFromEnv, webSearch, scoreResult, parseTitle, parseLocation, maskedToRegex, buildQuery, buildQueries, countryCode, shortCompany, _cache: cache };
+// "501-1,000 employees" / "10,001+ employees" / "250 employees" -> { min, max }
+function parseEmployees(text) {
+  const n = (s) => parseInt(String(s).replace(/[,.\s]/g, '').replace(/k$/i, '000'), 10);
+  const t = String(text || '');
+  let m;
+  if ((m = /(\d[\d,]*k?)\s*(?:-|\u2013|to)\s*(\d[\d,]*k?)\s*employees/i.exec(t))) return { min: n(m[1]), max: n(m[2]) };
+  if ((m = /(\d[\d,]*k?)\s*\+\s*employees/i.exec(t))) return { min: n(m[1]), max: null };
+  if ((m = /(\d[\d,]*k?)\s*employees/i.exec(t))) return { min: n(m[1]), max: n(m[1]) };
+  return null;
+}
+
+// Headcount of a company as its LinkedIn company page states it in a search
+// result ("Company size: 501-1,000 employees"). One query. Returns
+// { min, max, quote, url, provider } or null when no result shows a size for
+// a page whose title carries the company's name.
+async function findCompanySize(company, providers, opts = {}) {
+  const name = String(company.name || '').trim();
+  if (!name) return null;
+  const key = `size|${name.toLowerCase()}`;
+  if (cache.has(key)) return cache.get(key);
+  const words = significantWords(name).filter((wd) => wd.length >= 3);
+  const q = `"${name}" company size employees site:linkedin.com/company`;
+  for (const provider of providers || []) {
+    if (provider.exhausted) continue;
+    let results;
+    try { results = await webSearch(provider, q, { ...opts, anyDomain: true }); } catch (err) {
+      if (err.quota) { provider.exhausted = true; logger.warn(`${provider.name}: ${err.message} - trying the next provider`); continue; }
+      throw err;
+    }
+    let found = null;
+    for (const r of results) {
+      if (!/linkedin\.com\/company\//i.test(r.url || '')) continue;
+      if (words.length && !words.some((wd) => norm(r.title).includes(wd))) continue;
+      const size = parseEmployees(`${r.snippet || ''} ${r.title || ''}`);
+      if (size) { found = { ...size, quote: String(r.snippet || r.title || '').slice(0, 200), url: r.url, provider: provider.name }; break; }
+    }
+    if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
+    cache.set(key, found);
+    return found;
+  }
+  return null;
+}
+
+module.exports = { findCompanySize, parseEmployees, findProfile, findCompanyDomain, providersFromEnv, webSearch, scoreResult, parseTitle, parseLocation, maskedToRegex, buildQuery, buildQueries, countryCode, shortCompany, _cache: cache };

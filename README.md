@@ -124,6 +124,33 @@ order, a role fit for Priority 1 ahead of a listed Priority 2. "ICP Fit"
 and "Fit Reason" in the export say how each person was judged, in words.
 `ROLE_MATCHING=0` on the server keeps to listed designations only.
 
+**AI model: Claude.** Set `ANTHROPIC_API_KEY` on the server to turn it on
+(`playwright-scraper/src/ai.js`, official Anthropic SDK). `AI_MODEL` picks
+the model (default `claude-opus-5-5`; `claude-haiku-5-5` costs far less and
+is worth trying for these short calls) and `AI_EFFORT` the effort (default
+`low`). Every call returns JSON in a fixed schema, and each value is checked
+by the app's own rules before use. It does two things:
+- reads designations the rules cannot read ("HRBP", "Site Leader") into a
+  department and seniority, in batches, each title asked once per server
+  run (`src/titleai.js`). Such readings say "(read by AI)" in Fit Reason;
+- fills what the rules missed in a customer description.
+Without the key both stay rules-only. AI spend is counted from tokens in
+the cost per verified person (`aiInputPerMTok` / `aiOutputPerMTok` in
+`COST_RATES`, defaults are the claude-opus-5-5 list prices).
+
+**Company size and "not wanted" words filter the run.** Company size
+("50-1000", "500+", "-50") skips a company whose headcount is outside the
+range, with a "Outside company size" row saying the number and where it
+came from. The headcount is the one the people source gives; when it gives
+none and a web search key exists, one query reads the size shown on the
+company's LinkedIn page. A company whose size cannot be found is kept and
+its rows say the filter was not applied. "Not wanted" words (for example
+`consultants, agencies`) drop a person whose designation contains the word
+(singular or plural), also when LinkedIn later shows such a designation,
+and skip a company whose industry or name contains it. Both come from the
+description box or the Advanced fields; a project can set `companySize` and
+`exclude` too.
+
 **The data supplier is never named to a customer.** The supplier's name
 stays in server code and settings. `playwright-scraper/src/brand.js` is the
 boundary: every JSON reply has supplier-named keys and modes renamed, the

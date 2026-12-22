@@ -28,7 +28,7 @@ function DesignationPanel({ icp }) {
 }
 
 // Per-project form memory lives in localStorage under form.<slug>.<field>.
-const FIELDS = ['geography', 'icp', 'count', 'pool', 'label'];
+const FIELDS = ['geography', 'icp', 'count', 'pool', 'label', 'size', 'exclude'];
 const key = (slug, f) => `form.${slug}.${f}`;
 const read = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const write = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
@@ -97,7 +97,7 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
   const toast = useToast();
   const [slug, setSlug] = useState(() => read('form.presetSlug') || '');
   const preset = presets.find((p) => p.slug === slug) || null;
-  const [form, setForm] = useState({ geography: '', icp: '', count: '4', pool: '7', label: '', resolve: 'search' });
+  const [form, setForm] = useState({ geography: '', icp: '', count: '4', pool: '7', label: '', resolve: 'search', size: '', exclude: '' });
   const [typed, setTyped] = useState('');
   const [file, setFile] = useState(null);
   const [auto, setAuto] = useState(true);
@@ -108,7 +108,7 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
   // load a project: saved edits for that project, else its server defaults
   function load(p, fresh = false) {
     if (!p) return;
-    const d = { geography: p.geography || '', icp: p.icp || '', count: String(p.peoplePerCompany || 4), pool: String(p.candidatePool || 7), label: p.name };
+    const d = { geography: p.geography || '', icp: p.icp || '', count: String(p.peoplePerCompany || 4), pool: String(p.candidatePool || 7), label: p.name, size: p.companySize || '', exclude: p.exclude || '' };
     const next = {};
     for (const f of FIELDS) { const s = fresh ? null : read(key(p.slug, f)); next[f] = s != null ? s : d[f]; }
     setForm((o) => ({ ...o, ...next }));
@@ -118,7 +118,7 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
   // A described customer becomes a custom run: no project, fields as understood.
   function useBrief(p) {
     pick('');
-    setForm((o) => ({ ...o, geography: p.geography, icp: p.icp, count: String(p.peoplePerCompany || o.count || 4), label: '' }));
+    setForm((o) => ({ ...o, geography: p.geography, icp: p.icp, size: p.size || '', exclude: p.excludeText || '', count: String(p.peoplePerCompany || o.count || 4), label: '' }));
     toast('Designations and region filled in. Add the companies and press Find prospects.', 'ok');
   }
   function set(f, v) { setForm((o) => ({ ...o, [f]: v })); if (preset && FIELDS.includes(f)) write(key(preset.slug, f), v); }
@@ -137,7 +137,8 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
     setStarting(true);
     try {
       const upload = typedInfo.count ? new File([typedInfo.csv], 'pasted-companies.csv', { type: 'text/csv' }) : file;
-      const base = { filename: upload.name, label: form.label || (preset ? `${preset.name} - ${upload.name}` : upload.name), resolve: form.resolve, auto: auto ? '1' : '0', pool: String(pool) };
+      const extra = { ...(form.size.trim() ? { size: form.size.trim() } : {}), ...(form.exclude.trim() ? { exclude: form.exclude.trim() } : {}) };
+      const base = { ...extra, filename: upload.name, label: form.label || (preset ? `${preset.name} - ${upload.name}` : upload.name), resolve: form.resolve, auto: auto ? '1' : '0', pool: String(pool) };
       const params = preset
         ? { ...base, preset: preset.slug, ...(edited ? { geography: form.geography, icp: form.icp, count: String(keep) } : {}) }
         : { ...base, geography: form.geography, icp: form.icp, count: String(keep), activity: '1', scheme: 'standard' };
@@ -171,11 +172,15 @@ export default function Composer({ presets, serverInfo, onStarted, startJob, run
           <div className="hint" style={{ opacity: auto ? 1 : 0.5 }}>One click: designations are widened per company{serverInfo && serverInfo.llm ? ' (AI)' : ''}, everyone who matches is listed (priority 1 first, 0 credits) into a reserve, then {pool} at a time get a LinkedIn link and an activity check until {keep} active people (HIGH first, then MEDIUM) are kept. The rounds continue by themselves while the reserve lasts.</div>
           <DesignationPanel icp={form.icp} />
           <details style={{ marginTop: 12 }}>
-            <summary>Advanced: region, designations text, LinkedIn link lookup</summary>
+            <summary>Advanced: region, designations text, company size, not wanted, LinkedIn link lookup</summary>
             <div className="field"><label>Region of the person</label><textarea value={form.geography} onChange={(e) => set('geography', e.target.value)} placeholder="South India" style={{ minHeight: 44 }} />
               <div>{GEO.map((g) => <span key={g} className="chip btn-chip" onClick={() => set('geography', form.geography.trim() ? form.geography.trim() + '; ' + g : g)}>{g}</span>)}</div>
               <div className="hint">Empty = anywhere.</div></div>
             <div className="field"><label>Designations <small>industries; Priority 1 titles &gt; Priority 2 &gt; Priority 3</small></label><textarea value={form.icp} onChange={(e) => set('icp', e.target.value)} placeholder="Healthcare; CIO, COO > Head of IT > IT Manager" /><div className="hint">Commas between titles, <code>&gt;</code> between priority groups. Priority 1 is searched first.</div></div>
+            <div className="grid2">
+              <div className="field"><label>Company size <small>employees</small></label><input className="input" value={form.size} onChange={(e) => set('size', e.target.value)} placeholder="50-1000, 500+ or -50" /><div className="hint">Companies outside this are skipped. Empty = any size.</div></div>
+              <div className="field"><label>Not wanted <small>words</small></label><input className="input" value={form.exclude} onChange={(e) => set('exclude', e.target.value)} placeholder="consultants, agencies" /><div className="hint">Left out when the designation, industry or company name contains the word.</div></div>
+            </div>
             <div className="field"><label>LinkedIn link lookup</label>
               <select className="input" value={form.resolve} onChange={(e) => set('resolve', e.target.value)}>
                 <option value="search">Free (recommended) · 0 credits</option>

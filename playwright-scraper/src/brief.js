@@ -14,6 +14,7 @@
 // (roles.js) before it is used.
 const roles = require('./roles');
 const logger = require('./logger');
+const aiModel = require('./ai');
 
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const MAX_TEXT = 4000;
@@ -321,9 +322,9 @@ function profile(text, f) {
   } else understood.push({ label: 'Who', value: 'Not clear yet', assumed: true, note: 'no department or designation found' });
   understood.push(f.places.length ? { label: 'Where', value: f.places.join('; '), assumed: false } : { label: 'Where', value: 'Anywhere', assumed: !f.anywhere, note: f.anywhere ? '' : 'no country or region found' });
   understood.push(f.industries.length ? { label: 'Industries', value: f.industries.join(', '), assumed: false } : { label: 'Industries', value: 'Any', assumed: false });
-  if (f.size) understood.push({ label: 'Company size', value: sizeText(f.size), assumed: !!f.size.assumed, note: 'noted only: size does not filter your company list yet' });
+  if (f.size) understood.push({ label: 'Company size', value: sizeText(f.size), assumed: !!f.size.assumed, note: 'companies outside this size are skipped; a company whose size cannot be found is kept' });
   if (f.count) understood.push({ label: 'People per company', value: String(f.count), assumed: false });
-  if (f.exclude.length) understood.push({ label: 'Not wanted', value: f.exclude.join(', '), assumed: false, note: 'noted only: assistants, deputies, trainees and similar are always left out; other exclusions are not applied yet' });
+  if (f.exclude.length) understood.push({ label: 'Not wanted', value: f.exclude.join(', '), assumed: false, note: 'people whose designation, and companies whose industry or name, contains one of these words are left out' });
 
   if (!groups.length) questions.push({ id: 'buyer', question: 'Which department decides on buying this?', why: 'I could not find a department or a designation in your description.', options: OPT_DEPT.map(([l, a]) => ({ label: l, add: a })) });
   else if (assumedBuyer) questions.push({ id: 'buyer', question: `You did not say who buys. I assumed ${functions.map(label).join(' and ')} from what you sell. Is that right?`, why: 'The department decides every designation that is searched.', options: [{ label: `Yes, ${functions.map(label).join(' and ')}`, add: functions.map((x) => `The buyer is the ${NAME[x]} department.`).join(' ') }, ...OPT_DEPT.filter(([l]) => !functions.map(label).includes(l)).map(([l, a]) => ({ label: l, add: a }))] });
@@ -341,7 +342,10 @@ function profile(text, f) {
     ready: groups.length > 0,
     // the two fields the run already takes
     icp: people ? (f.industries.length ? `${f.industries.join(', ')}; ${people}` : people) : '',
-    geography: f.places.join('; ')
+    geography: f.places.join('; '),
+    // company size as the run takes it ("50-1000", "500+", "-50") and the not-wanted words
+    size: f.size ? (f.size.min && f.size.max ? `${f.size.min}-${f.size.max}` : f.size.min ? `${f.size.min}+` : `-${f.size.max}`) : '',
+    excludeText: f.exclude.join(', ')
   };
 }
 
@@ -384,12 +388,38 @@ function mergeAi(f, ai) {
   return out;
 }
 
-// text -> profile. `llm` is the optional AI config ({ apiKey, model }).
-async function understand(text, { llm = null, fetchImpl, counter } = {}) {
+// The same reading through the app's main AI model (ai.js), in a fixed schema.
+const AI_SCHEMA = {
+  type: 'object',
+  properties: {
+    industries: { type: 'array', items: { type: 'string' } },
+    regions: { type: 'array', items: { type: 'string' } },
+    buyer_functions: { type: 'array', items: { type: 'string', enum: [...Object.keys(NAME), 'general_management'] } },
+    seniority: { type: 'array', items: { type: 'string', enum: ['top', 'managers'] } },
+    titles: { type: 'array', items: { type: 'string' } },
+    people_per_company: { type: ['integer', 'null'] }
+  },
+  required: ['industries', 'regions', 'buyer_functions', 'seniority', 'titles', 'people_per_company'],
+  additionalProperties: false
+};
+const CLAUDE_SYSTEM = `You read a seller's description of their ideal B2B customer and fill in a form.
+industries: industries of the target companies, as the text states them.
+regions: countries, states or cities where the people should be based.
+buyer_functions: the departments that would decide on buying what is sold. If the text names the buyer, use that. If it only says what is sold, give the one or two departments that normally own that purchase.
+seniority: "top" for decision-makers (heads, directors, VPs, chiefs), "managers" for managers; both if both are wanted; empty if the text does not say.
+titles: job titles the text itself names (at most 12); empty if it names none.
+people_per_company: the number of people wanted per company, or null.
+Use only what the text supports. Leave a field empty rather than guess, except buyer_functions as described.`;
+
+// text -> profile. `ai` is the main AI config (ai.js, preferred); `llm` the
+// older optional one. Either only fills what the rules left empty.
+async function understand(text, { ai = null, llm = null, fetchImpl, counter } = {}) {
   const t = String(text || '').replace(/\r/g, '').trim().slice(0, MAX_TEXT);
   if (!t) return { text: '', by: 'rules', aiFilled: [], industries: [], regions: [], companySize: null, functions: [], owners: false, peoplePerCompany: null, exclude: [], groups: [], understood: [], questions: [], ready: false, icp: '', geography: '' };
   let facts = fromRules(t);
-  if (llm && llm.apiKey) {
+  if (ai && (ai.configured || ai.client)) {
+    try { facts = mergeAi(facts, await aiModel.askJson({ system: CLAUDE_SYSTEM, user: t, schema: AI_SCHEMA, maxTokens: 2000 }, ai, { counter })); } catch (err) { logger.warn(`brief: AI reading skipped (${aiModel.describeError(err)})`); }
+  } else if (llm && llm.apiKey) {
     try { facts = mergeAi(facts, await askAi(t, llm, { fetchImpl, counter })); } catch (err) { logger.warn(`brief: AI reading skipped (${err.message})`); }
   }
   return profile(t, facts);

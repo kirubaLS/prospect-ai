@@ -16,7 +16,9 @@ const DEFAULT_RATES = {
   webSearch: { serper: 0.001, tavily: 0.008, brave: 0.005, google: 0.005, default: 0.005 }, // per query
   enrichCredit: 0.02, // per people-source credit (enrichment, company lookup)
   actorRun: 0.005, // per profile / posts / comments / reactions actor run
-  llmCall: 0.0005 // per designation-expansion call
+  llmCall: 0.0005, // per designation-expansion call
+  aiInputPerMTok: 4, // AI model, USD per million input tokens (claude-opus-5-5 list price)
+  aiOutputPerMTok: 20 // AI model, USD per million output tokens
 };
 
 function ratesFromEnv(env = process.env) {
@@ -45,7 +47,7 @@ function costOf(tally, rates = DEFAULT_RATES) {
   webSearch += Math.max(0, num(t.webSearches) - counted) * rates.webSearch.default; // queries with no provider recorded
   const credits = num(t.estimatedCredits != null ? t.estimatedCredits : t.enrichCredits) * rates.enrichCredit;
   const actorRuns = num(t.actorRuns) * rates.actorRun;
-  const llm = num(t.llmCalls) * rates.llmCall;
+  const llm = num(t.llmCalls) * rates.llmCall + (num(t.aiInputTokens) * rates.aiInputPerMTok + num(t.aiOutputTokens) * rates.aiOutputPerMTok) / 1e6;
   const round = (x) => Math.round(x * 10000) / 10000;
   return { webSearch: round(webSearch), credits: round(credits), actorRuns: round(actorRuns), llm: round(llm), total: round(webSearch + credits + actorRuns + llm) };
 }

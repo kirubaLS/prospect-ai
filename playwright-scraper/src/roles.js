@@ -83,6 +83,9 @@ const GENERAL = /\b(ceo|chief executive|managing director|founder|co founder|cof
 
 const cache = new Map();
 const CACHE_MAX = 20000;
+// Readings supplied from outside the rules (the AI reader, titleai.js) for
+// titles the rules cannot read: raw title -> { functions, level }.
+const learned = new Map();
 
 function read(title) {
   const raw = String(title || '').trim();
@@ -95,7 +98,10 @@ function read(title) {
   if (GENERAL.test(n) || (!functions.length && level != null && level >= 4)) functions.push('general_management');
   const seniorityShown = level != null;
   if (level == null) level = 1;
-  const out = { raw, normalized: n, level, band: BANDS[level], functions, confident: seniorityShown && functions.length > 0 };
+  let out = { raw, normalized: n, level, band: BANDS[level], functions, confident: seniorityShown && functions.length > 0 };
+  // The rules win whenever they can read the title; a learned reading only fills in.
+  const l = !out.confident && learned.get(raw);
+  if (l) out = { raw, normalized: n, level: l.level, band: BANDS[l.level], functions: l.functions.slice(), confident: true, by: 'ai' };
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
   cache.set(raw, out);
   return out;
@@ -104,9 +110,19 @@ function read(title) {
 const FUNCTION_LABELS = { it: 'IT', hr: 'HR', admin: 'Administration', supply_chain: 'Supply chain', general_management: 'General management' };
 const functionLabel = (f) => FUNCTION_LABELS[f] || f.charAt(0).toUpperCase() + f.slice(1).replace(/_/g, ' ');
 
-// "IT, Head / Director level"
+// "IT, Head / Director level"; a reading that came from the AI says so
 function describe(r) {
-  return `${r.functions.length ? r.functions.map(functionLabel).join(' + ') : 'no clear function'}, ${r.band} level`;
+  return `${r.functions.length ? r.functions.map(functionLabel).join(' + ') : 'no clear function'}, ${r.band} level${r.by === 'ai' ? ' (read by AI)' : ''}`;
 }
 
-module.exports = { read, normalize, describe, functionLabel, BANDS, _cache: cache };
+// Teaches the reader a title it cannot read by rules.
+function learn(title, { functions, level }) {
+  const raw = String(title || '').trim();
+  if (!raw || !Array.isArray(functions) || !functions.length || !Number.isInteger(level) || level < 0 || level >= BANDS.length) return false;
+  if (learned.size >= CACHE_MAX) learned.delete(learned.keys().next().value);
+  learned.set(raw, { functions: functions.slice(), level });
+  cache.delete(raw);
+  return true;
+}
+
+module.exports = { read, normalize, describe, functionLabel, learn, BANDS, _cache: cache, _learned: learned };

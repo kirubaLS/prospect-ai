@@ -12,9 +12,10 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const logger = require('./logger');
-const { stampRow, pickOrder, runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, applyProfileFacts, disqualified, personKey, sortRowsByActivity } = require('./jobs');
+const { stampRow, pickOrder, parseSize, learnTitles, runJob, exportRows, parseGeography, parseIcp, findPeople, resolvePeople, applyProfileFacts, disqualified, personKey, sortRowsByActivity } = require('./jobs');
 const llm = require('./llm');
 const brief = require('./brief');
+const ai = require('./ai');
 const { publicView, resolveMode } = require('./brand');
 const { providersFromEnv } = require('./websearch');
 const { sourceFromEnv } = require('./sources');
@@ -43,6 +44,7 @@ const MAX_PEOPLE_PER_COMPANY = 25;
 const SEARCH_PROVIDERS = providersFromEnv();
 const APIFY = activity.configFromEnv();
 const LLM = llm.configFromEnv(); // Groq designation expansion (optional)
+const AI = ai.configFromEnv(); // main AI model: reads unclear designations and customer descriptions
 const AUTO_MAX_ROUNDS = 10; // pool mode keeps drawing batches until the reserve is empty or this many rounds
 let activityRunning = null; // job id whose activity check is running
 // Render's free tier spins a web service down after 15 idle minutes, which
@@ -265,6 +267,7 @@ async function labelRows(job, people) {
   for (const p of people) p.activityPending = true;
   try {
     const { results } = await activity.runActivityCheck(APIFY, people, { onProgress: (st) => { job.activity.progress.current = `labelling ${st.done}/${people.length}`; }, shouldStop: () => job.activity.stopRequested, scheme: job.params.activityScheme, maxItems: job.params.activityMaxItems });
+    await learnTitles(results.map((a) => a && a.currentTitle), job.params, { ledger: job.progress.apollo }); // unclear LinkedIn designations are read by AI before the re-check
     people.forEach((p, i) => applyActivityResult(job, p, results[i]));
   } finally { for (const p of people) delete p.activityPending; }
 }
@@ -404,7 +407,7 @@ function publicJob(j) {
     expansions: j.expansions && Object.keys(j.expansions).length ? Object.keys(j.expansions).length : 0,
     label: j.label,
     filename: j.filename,
-    params: { geography: j.paramsText.geography, icp: j.paramsText.icp, peoplePerCompany: j.params.peoplePerCompany, locations: j.params.locations, icpKeywords: j.params.icpKeywords, industries: j.params.industries, priorities: j.params.priorities || null, resolve: j.params.resolve, activityCheck: !!j.params.activityCheck, activityScheme: j.params.activityScheme || 'standard', activityAutoFill: !!j.params.activityAutoFill, auto: !!j.params.auto, finalTarget: j.params.finalTarget || j.params.peoplePerCompany, candidatePool: j.params.candidatePool || null, autoRounds: j.params.autoRounds || null, searchExhausted: !!j.params.searchExhausted },
+    params: { geography: j.paramsText.geography, icp: j.paramsText.icp, peoplePerCompany: j.params.peoplePerCompany, locations: j.params.locations, icpKeywords: j.params.icpKeywords, industries: j.params.industries, priorities: j.params.priorities || null, companySize: j.params.companySize || null, exclude: j.params.exclude || [], resolve: j.params.resolve, activityCheck: !!j.params.activityCheck, activityScheme: j.params.activityScheme || 'standard', activityAutoFill: !!j.params.activityAutoFill, auto: !!j.params.auto, finalTarget: j.params.finalTarget || j.params.peoplePerCompany, candidatePool: j.params.candidatePool || null, autoRounds: j.params.autoRounds || null, searchExhausted: !!j.params.searchExhausted },
     status: j.status,
     queuedAt: j.queuedAt || null,
     startedAt: j.startedAt,
@@ -417,7 +420,7 @@ function publicJob(j) {
   };
 }
 
-function startJob({ owner, fileBuffer, filename, project = null, geography, icp, peoplePerCompany, label, resolve, activityCheck = false, activityScheme = 'standard', activityMaxItems = null, activityAutoFill = false, auto = false, candidatePool = 7, autoRounds = 2 }) {
+function startJob({ owner, fileBuffer, filename, project = null, geography, icp, size = '', exclude = '', peoplePerCompany, label, resolve, activityCheck = false, activityScheme = 'standard', activityMaxItems = null, activityAutoFill = false, auto = false, candidatePool = 7, autoRounds = 2 }) {
   if (!owner) throw new Error('missing owner token - reload the page');
   if (queue.length >= MAX_QUEUED) throw new Error(`the queue is full (${MAX_QUEUED} jobs waiting) - try again later`);
   if (!PEOPLE_SOURCE) throw new Error('the people data source is not configured on the server');
@@ -448,7 +451,7 @@ function startJob({ owner, fileBuffer, filename, project = null, geography, icp,
     paramsText: { geography, icp },
     pools: {}, // company key -> Apollo matches not yet looked at (auto mode)
     expansions: {}, // company key -> [{ priority, added: [...designations] }]
-    params: { llm: LLM, locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), searchProviders: SEARCH_PROVIDERS.map((p) => ({ ...p })), roleMatching: ROLE_MATCHING, picker: PICKER, research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
+    params: { llm: LLM, locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), searchProviders: SEARCH_PROVIDERS.map((p) => ({ ...p })), roleMatching: ROLE_MATCHING, picker: PICKER, ai: AI.configured ? AI : null, companySize: parseSize(size), exclude: String(exclude || '').split(/[,;\n]+/).map((x) => x.trim()).filter((x) => x.length >= 3).slice(0, 20), research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
     status: 'queued',
     queuedAt: new Date().toISOString(),
     startedAt: null,
@@ -554,14 +557,14 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    if (url.pathname === '/presets') return send(200, { sourceReady: !!PEOPLE_SOURCE, searchProviders: SEARCH_PROVIDERS.map((p) => p.name), apify: APIFY.configured, llm: LLM.configured ? LLM.model : null, presets: presets() });
+    if (url.pathname === '/presets') return send(200, { sourceReady: !!PEOPLE_SOURCE, searchProviders: SEARCH_PROVIDERS.map((p) => p.name), apify: APIFY.configured, llm: LLM.configured ? LLM.model : null, ai: AI.configured, presets: presets() });
 
     // Plain-language brief -> structured ICP, shown back before anything runs.
     if (url.pathname === '/brief' && req.method === 'POST') {
       let text = '';
       try { text = String(JSON.parse((await readBody(req)).toString('utf8') || '{}').text || ''); } catch { return send(400, { error: 'send the description as JSON: {"text": "..."}' }); }
       if (!text.trim()) return send(400, { error: 'describe your customer first' });
-      return send(200, await brief.understand(text, { llm: LLM.configured ? LLM : null }));
+      return send(200, await brief.understand(text, { ai: AI.configured ? AI : null, llm: LLM.configured ? LLM : null }));
     }
 
     const owner = ownerOf(req, url);
@@ -593,6 +596,8 @@ const server = http.createServer(async (req, res) => {
         project: { ...preset, edited },
         geography: ov('geography') || preset.geography,
         icp: ov('icp') || preset.icp,
+        size: ov('size') || preset.companySize || '',
+        exclude: ov('exclude') || preset.exclude || '',
         peoplePerCompany: ov('count') || String(preset.peoplePerCompany),
         label: url.searchParams.get('label') || `${preset.name} - ${filename}`,
         resolve: url.searchParams.get('resolve') || undefined,
@@ -609,6 +614,8 @@ const server = http.createServer(async (req, res) => {
         filename,
         geography: url.searchParams.get('geography') || '',
         icp: url.searchParams.get('icp') || '',
+        size: url.searchParams.get('size') || '',
+        exclude: url.searchParams.get('exclude') || '',
         peoplePerCompany: url.searchParams.get('count') || '4',
         label: url.searchParams.get('label') || '',
         resolve: url.searchParams.get('resolve') || (url.searchParams.get('enrich') === '0' ? 'none' : undefined),
@@ -681,6 +688,7 @@ const server = http.createServer(async (req, res) => {
         const merge = (st) => ({ ...base, ...st, total: base.total, done: base.done + (st.done || 0), high: base.high + (st.high || 0), medium: base.medium + (st.medium || 0), low: base.low + (st.low || 0), unknown: base.unknown + (st.unknown || 0) });
         activity.runActivityCheck(APIFY, people, { onProgress: (st) => { job.activity.progress = merge(st); }, shouldStop: () => job.activity.stopRequested, scheme: job.params.activityScheme, maxItems: job.params.activityMaxItems })
           .then(async ({ results, state }) => {
+            await learnTitles(results.map((a) => a && a.currentTitle), job.params, { ledger: job.progress && job.progress.apollo });
             people.forEach((r, i) => applyProfileFacts(r, results[i], (job.progress && job.progress.apollo) || null));
             job.activity.progress = merge(state);
             if (job.params.activityAutoFill && !job.activity.stopRequested) {
@@ -753,6 +761,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   logger.info(`Frontend: ${HAS_DIST ? 'built app from ' + DIST : 'single-file page (web/dist not built)'}`);
   logger.info(`Prospecting app on :${PORT} (${presets().length} presets from ${PROJECTS_DIR}; web search: ${SEARCH_PROVIDERS.map((p) => p.name).join(', ') || 'none configured'}; Apify activity: ${APIFY.configured ? 'configured' : 'missing ' + APIFY.missing.join(', ')}; Groq designations: ${LLM.configured ? LLM.model : 'off (GROQ_API_KEY not set)'})`);
+  logger.info(AI.configured ? `AI model: ${AI.model} (effort ${AI.effort}) - reads unclear designations and customer descriptions` : 'AI model: off (ANTHROPIC_API_KEY not set) - designations and descriptions are read by rules only');
   if (!PEOPLE_SOURCE) logger.warn('APOLLO_API_KEY is not set - runs will fail until it is');
 });
 

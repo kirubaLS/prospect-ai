@@ -482,3 +482,11 @@ The web page now opens on the customer screen (`web/src/pages/Product.jsx`, styl
 a three-step search (describe your customer, add companies, review), live progress, and results
 with search, filters, sorting and a "why this person" panel that shows the fit, what was confirmed
 and the evidence. The older screens are still there under "Team view" at the bottom of the page.
+
+### Landing and pricing pages
+
+A new visitor sees the landing page first (`web/src/pages/Landing.jsx`, styles in `web/src/landing.css`);
+"Pricing" opens the pricing page (`#pricing`). "Start free" opens the product, and the browser remembers
+that choice. Plans, prices, the comparison table and the questions are all in `web/src/lib/plans.js`.
+**The prices and plan limits there are placeholders** - set the real ones before launch. Nothing charges
+money yet, and there is no login.

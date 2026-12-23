@@ -183,6 +183,36 @@ async function changePassword(ctx, current, next, keepToken) {
   await db.query('delete from sessions where user_id = $1 and token_hash <> $2', [ctx.userId, sha(keepToken || '')]); // other devices are signed out
 }
 
+// ---- forgotten password ----
+// Returns { email, token } for the reset link, or null when the address has no
+// account or asks too often. The caller answers the same in both cases, so
+// nobody can learn which addresses have accounts.
+async function startReset(email, meta = {}) {
+  email = normEmail(email);
+  if (!(await allow(`reset:${email}`, 3, 3600)) || !(await allow(`reset-ip:${meta.ip || '?'}`, 20, 3600))) return null;
+  const user = await db.one('select id from users where email = $1', [email]);
+  if (!user) return null;
+  const token = crypto.randomBytes(32).toString('base64url');
+  await db.query('delete from password_resets where user_id = $1', [user.id]); // only the newest link works
+  await db.query("insert into password_resets (token_hash, user_id, expires_at) values ($1, $2, now() + interval '1 hour')", [sha(token), user.id]);
+  return { email, token };
+}
+// Sets the new password from a reset link. The link works once; every device is signed out.
+async function finishReset(token, password) {
+  const hash0 = sha(String(token || ''));
+  const row = await db.one('select r.user_id, u.email from password_resets r join users u on u.id = r.user_id where r.token_hash = $1 and r.used_at is null and r.expires_at > now()', [hash0]);
+  if (!row) throw fail(400, 'this link is no longer valid - ask for a new one');
+  validate(row.email, password);
+  const hash = await hashPassword(password);
+  return db.tx(async (c) => {
+    const used = await c.query('update password_resets set used_at = now() where token_hash = $1 and used_at is null', [hash0]);
+    if (!used.rowCount) throw fail(400, 'this link is no longer valid - ask for a new one');
+    await c.query('update users set password_hash = $2 where id = $1', [row.user_id, hash]);
+    await c.query('delete from sessions where user_id = $1', [row.user_id]);
+    return { userId: row.user_id, email: row.email };
+  });
+}
+
 // ---- cookie helpers ----
 function readCookie(req) {
   const m = String(req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
@@ -193,4 +223,4 @@ function cookieHeader(token, req) {
   return `${COOKIE}=${token ? encodeURIComponent(token) : ''}; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=${token ? SESSION_DAYS * 86400 : 0}`;
 }
 
-module.exports = { signUp, signIn, signOut, sessionOf, workspacesOf, switchWorkspace, members, invite, invitePreview, acceptInvite, cancelInvite, setRole, removeMember, changePassword, canManage, allow, readCookie, cookieHeader, hashPassword, checkPassword, COOKIE };
+module.exports = { signUp, signIn, signOut, sessionOf, workspacesOf, switchWorkspace, members, invite, invitePreview, acceptInvite, cancelInvite, setRole, removeMember, changePassword, startReset, finishReset, canManage, allow, readCookie, cookieHeader, hashPassword, checkPassword, COOKIE };

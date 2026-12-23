@@ -68,6 +68,11 @@ services:
         sync: false
       - key: STRIPE_PRICE_GROWTH
         sync: false
+      # Email service for password reset and invitations (optional; without it invitations show a link to copy).
+      - key: EMAIL_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
       # Where server errors are posted as JSON (an alert channel), optional.
       - key: ERROR_WEBHOOK_URL
         sync: false

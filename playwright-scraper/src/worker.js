@@ -7,6 +7,7 @@
 // up after the heartbeat goes stale and continues from the checkpoint.
 const crypto = require('crypto');
 const logger = require('./logger');
+const db = require('./db');
 const engine = require('./engine');
 const records = require('./records');
 const { planOf, concurrencyCaps } = require('./plans');
@@ -75,7 +76,9 @@ function startWorker({ store, concurrency = parseInt(process.env.WORKER_CONCURRE
     }
   }
 
-  async function tick() {
+  // always as the system, whoever woke the worker (a request's workspace scope must not leak in here)
+  const tick = () => db.asSystem(tickInner);
+  async function tickInner() {
     if (stopping) return;
     try {
       if (Date.now() - lastRecover > 30000) { lastRecover = Date.now(); const n = await store.recoverStale(); if (n) logger.warn(`queue: ${n} interrupted job(s) put back`); }
@@ -109,7 +112,6 @@ module.exports = { startWorker };
 
 if (require.main === module) {
   require('dotenv').config();
-  const db = require('./db');
   const { PgStore } = require('./stores/pg');
   const ops = require('./ops');
   (async () => {

@@ -24,6 +24,7 @@ const engine = require('./engine');
 const db = require('./db');
 const auth = require('./auth');
 const billing = require('./billing');
+const mailer = require('./mailer');
 const records = require('./records');
 const ops = require('./ops');
 const gateway = require('./gateway');
@@ -190,15 +191,29 @@ async function accountRoutes(req, res, url, send) {
     await ops.audit(s, 'user.signed_in', null, meta.ip);
     return send(200, { ok: true }, withCookie(s.token));
   }
+  if (p === '/auth/forgot' && req.method === 'POST') {
+    // the same answer whether or not the address has an account
+    const r = await auth.startReset((await readJson(req)).email, meta);
+    if (r) { const sent = await mailer.passwordReset(r.email, `${baseUrlOf(req)}/?reset=${r.token}`); if (!sent) logger.warn('password reset asked for, but email is not set up (EMAIL_API_KEY, EMAIL_FROM) - no message was sent'); }
+    return send(200, { ok: true, emailConfigured: mailer.configured() });
+  }
+  if (p === '/auth/reset' && req.method === 'POST') {
+    const b = await readJson(req);
+    const u = await auth.finishReset(b.token, b.password);
+    await ops.audit({ userId: u.userId }, 'user.password_reset', null, meta.ip);
+    return send(200, { ok: true });
+  }
   if (p === '/auth/invite' && req.method === 'GET') {
     const inv = await auth.invitePreview(url.searchParams.get('token') || '');
     return inv ? send(200, inv) : send(404, { error: 'this invitation is no longer valid - ask for a new one' });
   }
 
   const ctx = await contextOf(req, url);
-  if (p === '/auth/me') return ctx ? send(200, await account(ctx)) : send(401, { error: 'sign in first', signedOut: true });
   if (p === '/auth/logout' && req.method === 'POST') { if (ctx) await auth.signOut(ctx.token); return send(200, { ok: true }, withCookie(null)); }
   if (!ctx) return send(401, { error: 'sign in first', signedOut: true });
+  // from here on the database shows this workspace's rows only
+  return db.asWorkspace(ctx.workspaceId, async () => {
+  if (p === '/auth/me') return send(200, await account(ctx));
 
   if (p === '/auth/switch' && req.method === 'POST') { await auth.switchWorkspace(ctx.token, ctx.userId, String((await readJson(req)).workspace || '')); return send(200, { ok: true }); }
   if (p === '/auth/invite/accept' && req.method === 'POST') {
@@ -219,8 +234,10 @@ async function accountRoutes(req, res, url, send) {
     const b = await readJson(req);
     const inv = await auth.invite(ctx, { email: b.email, role: b.role || 'member' });
     await ops.audit(ctx, 'member.invited', { email: inv.email, role: inv.role }, meta.ip);
-    // No mail is sent by the server yet: the inviter passes this link on.
-    return send(201, { email: inv.email, role: inv.role, expiresInDays: inv.expiresInDays, link: `${baseUrlOf(req)}/?invite=${inv.token}` });
+    const link = `${baseUrlOf(req)}/?invite=${inv.token}`;
+    // the link is always returned too, so the inviter can pass it on when email is not set up or fails
+    const emailed = await mailer.invitation(inv.email, { workspaceName: ctx.workspaceName, inviterName: ctx.name, role: inv.role, url: link });
+    return send(201, { email: inv.email, role: inv.role, expiresInDays: inv.expiresInDays, link, emailed });
   }
   if (p === '/workspace/invites' && req.method === 'DELETE') { await auth.cancelInvite(ctx, url.searchParams.get('email') || ''); return send(200, { ok: true }); }
   const mm = p.match(/^\/workspace\/members\/([\w-]+)$/);
@@ -247,6 +264,7 @@ async function accountRoutes(req, res, url, send) {
     return send(200, { url: await billing.portalUrl(ctx, { baseUrl: baseUrlOf(req) }) });
   }
   return send(404, { error: 'not found' });
+  });
 }
 
 // Holds an idle job for a short edit made by this server copy (remove / replace a person).
@@ -290,7 +308,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD' && url.pathname !== '/billing/webhook' && !sameOrigin(req)) return send(403, { error: 'request from another site refused' });
 
     // what this server offers, read by the web app before anything else
-    if (url.pathname === '/config') return send(200, { accounts: ACCOUNTS, billing: ACCOUNTS && billing.configured(), plans: publicPlans() });
+    if (url.pathname === '/config') return send(200, { accounts: ACCOUNTS, billing: ACCOUNTS && billing.configured(), email: ACCOUNTS && mailer.configured(), plans: publicPlans() });
     if (url.pathname === '/plans') return send(200, { plans: publicPlans() });
     if (/^\/(auth|workspace|billing|admin)(\/|$)/.test(url.pathname)) {
       if (!ACCOUNTS) return send(404, { error: 'accounts are not enabled on this server (no database configured)' });
@@ -301,6 +319,9 @@ const server = http.createServer(async (req, res) => {
 
     const ctx = await contextOf(req, url);
     if (ACCOUNTS && !ctx) return send(401, { error: 'sign in first', signedOut: true });
+    // with accounts, the database shows this workspace's rows only for the rest of the request
+    const scoped = (fn) => (ACCOUNTS ? db.asWorkspace(ctx.workspaceId, fn) : fn());
+    return await scoped(async () => {
 
     // Plain-language brief -> structured ICP, shown back before anything runs.
     if (url.pathname === '/brief' && req.method === 'POST') {
@@ -493,7 +514,8 @@ const server = http.createServer(async (req, res) => {
       });
       return res.end(buffer);
     }
-    send(405, { error: 'method not allowed' });
+    return send(405, { error: 'method not allowed' });
+    });
   } catch (err) {
     const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 400;
     if (status >= 500 || !err.status) logger.error(`${req.method} ${url.pathname} failed: ${err.message}`);
@@ -511,6 +533,7 @@ async function start() {
     store = new MemoryStore();
   }
   gateway.install();
+  if (ACCOUNTS && !(await db.rlsInEffect())) logger.warn('The database user is a superuser (or has BYPASSRLS): row-level security is NOT in effect. Use a normal database user.');
   if (EMBEDDED_WORKER) worker = startWorker({ store, concurrency: ACCOUNTS ? undefined : 1, onBusy: () => keepAlive(true), onIdle: () => keepAlive(false), onError: (err, c) => ops.reportError(err, { where: 'worker', ...c }) });
   ready = true;
   server.listen(PORT, () => {

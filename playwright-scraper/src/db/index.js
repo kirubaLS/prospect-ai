@@ -3,6 +3,7 @@
 // accounts and usage are stored and several API and worker processes can share them.
 const fs = require('fs');
 const path = require('path');
+const { AsyncLocalStorage } = require('async_hooks');
 const logger = require('../logger');
 
 let pool = null;
@@ -20,7 +21,34 @@ function getPool() {
   return pool;
 }
 
-const query = (text, params) => getPool().query(text, params);
+// Who the current work is done for. Inside asWorkspace(id, fn) every query can
+// see only that workspace's rows (row-level security, migration 002). Outside
+// it - workers, clean-up, admin tasks - queries run as the system.
+const scope = new AsyncLocalStorage();
+const asWorkspace = (workspaceId, fn) => scope.run({ workspaceId: String(workspaceId) }, fn);
+const asSystem = (fn) => scope.run({ system: true }, fn);
+async function setScope(client) {
+  const s = scope.getStore();
+  if (s && s.workspaceId) await client.query("select set_config('app.workspace_id', $1, true), set_config('app.system', 'off', true)", [s.workspaceId]);
+  else await client.query("select set_config('app.system', 'on', true)");
+}
+
+// One statement, run with the current scope (the scope setting lasts for this statement's transaction only).
+async function query(text, params) {
+  const client = await getPool().connect();
+  try {
+    await client.query('begin');
+    await setScope(client);
+    const out = await client.query(text, params);
+    await client.query('commit');
+    return out;
+  } catch (err) {
+    try { await client.query('rollback'); } catch { /* connection already gone */ }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
 const one = async (text, params) => (await query(text, params)).rows[0] || null;
 
 // Runs fn inside one transaction; rolls back when it throws.
@@ -28,6 +56,7 @@ async function tx(fn) {
   const client = await getPool().connect();
   try {
     await client.query('begin');
+    await setScope(client);
     const out = await fn(client);
     await client.query('commit');
     return out;
@@ -65,7 +94,12 @@ async function migrate() {
   }
 }
 
-async function ping() { await query('select 1'); return true; }
+async function ping() { await getPool().query('select 1'); return true; }
+// Row-level security does not bind a superuser or a BYPASSRLS role.
+async function rlsInEffect() {
+  const r = (await getPool().query('select rolsuper or rolbypassrls as skips from pg_roles where rolname = current_user')).rows[0];
+  return !(r && r.skips);
+}
 async function close() { if (pool) { const p = pool; pool = null; await p.end(); } }
 
-module.exports = { enabled, query, one, tx, migrate, ping, close };
+module.exports = { enabled, query, one, tx, migrate, ping, close, asWorkspace, asSystem, rlsInEffect };

@@ -10,7 +10,7 @@ const ERROR_WEBHOOK_URL = process.env.ERROR_WEBHOOK_URL || '';
 // Who did what. Never blocks or fails the request it describes.
 async function audit(ctx, action, detail = null, ip = null) {
   if (!db.enabled()) return;
-  try { await db.query('insert into audit_log (workspace_id, user_id, action, detail, ip) values ($1, $2, $3, $4, $5)', [(ctx && ctx.workspaceId) || null, (ctx && ctx.userId) || null, action, detail ? JSON.stringify(detail) : null, ip]); } catch (err) { logger.warn(`audit write failed: ${err.message}`); }
+  try { await db.asSystem(() => db.query('insert into audit_log (workspace_id, user_id, action, detail, ip) values ($1, $2, $3, $4, $5)', [(ctx && ctx.workspaceId) || null, (ctx && ctx.userId) || null, action, detail ? JSON.stringify(detail) : null, ip])); } catch (err) { logger.warn(`audit write failed: ${err.message}`); }
 }
 async function auditTrail(workspaceId, limit = 100) {
   return (await db.query('select a.action, a.detail, a.created_at, u.email from audit_log a left join users u on u.id = a.user_id where a.workspace_id = $1 order by a.created_at desc limit $2', [workspaceId, limit])).rows;

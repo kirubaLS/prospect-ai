@@ -51,5 +51,14 @@ const gateway = require('../src/gateway');
   await g('https://api.apollo.io/x');
   assert.strictEqual(calls, 9);
 
+  // a shared limiter is asked before every call and can make it wait
+  const asked = []; let slept = 0; let turn = 0;
+  g = gateway.create({ fetchImpl: async () => new Response('{}', { status: 200 }), limits, store, sleep: async (ms) => { slept += ms; }, shared: async (name, per) => { asked.push([name, per]); return turn++ === 0 ? 250 : 0; } });
+  await g('https://api.apollo.io/x');
+  assert.deepStrictEqual(asked[0], ['people', 1000]);
+  assert.strictEqual(slept, 250, 'waits as long as the shared limiter says');
+  g = gateway.create({ fetchImpl: async () => new Response('{}', { status: 200 }), limits, store, shared: async () => { throw new Error('database down'); } });
+  assert.strictEqual((await g('https://api.apollo.io/x')).status, 200, 'a broken shared limiter never blocks calls');
+
   console.log('PASS: provider gateway');
 })().catch((err) => { console.error('FAIL:', err); process.exit(1); });

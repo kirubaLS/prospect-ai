@@ -95,11 +95,11 @@ class PgStore {
   }
   async ahead(job) {
     if (job.taskStatus !== 'queued') return null;
-    const r = await db.one("select count(*)::int as n from searches where task_status = 'queued' and queued_at < (select queued_at from searches where id = $1)", [job.id]);
+    const r = await db.asSystem(() => db.one("select count(*)::int as n from searches where task_status = 'queued' and queued_at < (select queued_at from searches where id = $1)", [job.id]));
     return r ? r.n : 0;
   }
   async stats(scope = {}) {
-    const r = await db.one("select count(*) filter (where task_status = 'queued')::int as queued, count(*) filter (where task_status = 'running')::int as running, count(*) filter (where task_status = 'running' and workspace_id = $1)::int as mine from searches where task_status is not null", [scope.workspaceId || '']);
+    const r = await db.asSystem(() => db.one("select count(*) filter (where task_status = 'queued')::int as queued, count(*) filter (where task_status = 'running')::int as running, count(*) filter (where task_status = 'running' and workspace_id = $1)::int as mine from searches where task_status is not null", [scope.workspaceId || '']));
     return { queued: r.queued, running: r.running, mineRunning: r.mine };
   }
 

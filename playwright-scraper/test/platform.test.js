@@ -91,6 +91,36 @@ async function start(store, ws, n, tag) {
   assert.strictEqual((await fresh.list({ workspaceId: a.workspaceId })).length, 1);
   assert.strictEqual(await fresh.lockIdle(id1, 'x', { workspaceId: b.workspaceId }), null);
 
+  // ---- row-level security: even a query with no workspace filter sees only its own rows ----
+  assert.ok(await db.rlsInEffect(), 'run this test as a normal database user, not a superuser');
+  assert.strictEqual((await db.asWorkspace(b.workspaceId, () => db.query('select id from searches'))).rowCount, 0);
+  assert.strictEqual((await db.asWorkspace(b.workspaceId, () => db.query('select id from people'))).rowCount, 0);
+  assert.strictEqual((await db.asWorkspace(a.workspaceId, () => db.query('select id from searches'))).rowCount, 1);
+  assert.strictEqual((await db.asWorkspace(b.workspaceId, () => db.query("update searches set label = 'taken' where id = $1", [id1]))).rowCount, 0);
+  await assert.rejects(() => db.asWorkspace(b.workspaceId, () => db.query("insert into usage_ledger (workspace_id, kind, unique_key) values ($1, 'verified_person', 'forged')", [a.workspaceId])), /row-level security/);
+  assert.strictEqual((await db.asWorkspace(b.workspaceId, () => db.tx((c) => c.query('select id from searches')))).rowCount, 0, 'also inside a transaction');
+
+  // ---- forgotten password ----
+  assert.strictEqual(await auth.startReset('nobody@x.io', { ip: '4.4.4.4' }), null);
+  const r1 = await auth.startReset('A@x.io', { ip: '4.4.4.4' });
+  const r2 = await auth.startReset('a@x.io', { ip: '4.4.4.4' });
+  assert.ok(!(await db.one('select 1 as x from password_resets where token_hash = $1', [r2.token])), 'only a hash of the link is stored');
+  await assert.rejects(() => auth.finishReset(r1.token, 'brand-new-password-1'), /no longer valid/); // replaced by the newer link
+  await assert.rejects(() => auth.finishReset(r2.token, 'short'), /at least 10/);
+  const other = await auth.signIn({ email: 'a@x.io', password: 'longpassword1' }, { ip: '4.4.4.5' });
+  await auth.finishReset(r2.token, 'brand-new-password-1');
+  await assert.rejects(() => auth.finishReset(r2.token, 'another-password-22'), /no longer valid/);
+  assert.strictEqual(await auth.sessionOf(other.token), null, 'every device is signed out after a reset');
+  await assert.rejects(() => auth.signIn({ email: 'a@x.io', password: 'longpassword1' }, { ip: '4.4.4.6' }), /wrong email or password/);
+  a.token = (await auth.signIn({ email: 'a@x.io', password: 'brand-new-password-1' }, { ip: '4.4.4.6' })).token;
+  await auth.startReset('a@x.io', { ip: '4.4.4.7' });
+  assert.strictEqual(await auth.startReset('a@x.io', { ip: '4.4.4.7' }), null, 'reset links are limited per address');
+
+  // ---- calls per second are counted across all workers ----
+  const gw = require('../src/gateway');
+  const waits = await Promise.all(Array.from({ length: 12 }, () => gw.sharedSlot('test-service', 5)));
+  assert.ok(waits.filter((w) => w === 0).length <= 10 && waits.filter((w) => w > 0).length >= 2, 'at most 5 a second go ahead (the 12 calls may straddle two seconds)');
+
   // ---- a worker that dies mid-search: another continues from the checkpoint ----
   await worker.stop(0);
   process.env.FAKE_SOURCE_DELAY_MS = '120';

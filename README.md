@@ -253,6 +253,7 @@ Settings (environment variables):
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_GROWTH` (+ `_YEARLY`) | payments; webhook address is `/billing/webhook` |
 | `PUBLIC_URL` | the site's address, used in invitation and payment links |
 | `RETENTION_DAYS`, `SESSION_DAYS`, `SIGNUPS_PER_HOUR`, `REQUESTS_PER_MINUTE` | retention and rate limits |
+| `EMAIL_API_KEY`, `EMAIL_FROM`, `EMAIL_API_URL` | email service for password reset and invitations |
 | `ERROR_WEBHOOK_URL`, `LOG_FORMAT` | error alerts and log format |
 
 Remove a person who asks for it:
@@ -264,12 +265,19 @@ curl -X POST https://YOUR-SITE/admin/erase -H "X-Admin-Token: $ADMIN_TOKEN" -H "
 Tests and load test:
 
 ```bash
-TEST_DATABASE_URL=postgres://user:password@localhost:5432/prospect_test npm test   # the database test wipes that database
+TEST_DATABASE_URL=postgres://user:password@localhost:5432/prospect_test npm test   # the database test wipes that database; use a normal user, not a superuser
 PEOPLE_SOURCE=fake SIGNUPS_PER_HOUR=100000 REQUESTS_PER_MINUTE=10000000 WORKER_EMBEDDED=0 npm run app   # a test server with made-up data
 node scripts/loadtest.js --url http://127.0.0.1:3000 --users 1000 --companies 5 --ramp 20
 ```
 
-Not built yet: password reset and invitation emails (needs an email service), sign-in with Google, database row-level security policies (isolation is enforced in the queries and tested), backups (turn on the database host's automatic backups), a shared rate limit across workers (each worker limits its own calls).
+More safety and account features:
+
+- **Row-level security**: the database itself hides other workspaces' rows (searches, people, evidence, usage, activity log) while a signed-in request is answered, even if a query forgets its filter. Use a normal database user: a superuser is not bound by it, and the server warns at start if it runs as one.
+- **Forgotten password**: "Forgot password?" on the sign-in screen sends a one-time link that works for 1 hour. After a reset every device is signed out.
+- **Email** (`mailer.js`): reset links and invitations are sent through an HTTP email service. Set `EMAIL_API_KEY` and `EMAIL_FROM` (and `EMAIL_API_URL` if the service is not Resend). Without them no mail is sent: invitations still show a link to copy, and password reset does not work.
+- **Shared call limit**: with a database, the calls-per-second limit of each outside service is a total across all workers, not per worker.
+
+Not built yet: sign-in with Google (needs a Google OAuth client), backups (turn on the database host's automatic backups).
 
 ## Several people using the site at once
 

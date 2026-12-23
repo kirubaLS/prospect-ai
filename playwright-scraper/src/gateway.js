@@ -5,10 +5,12 @@
 // global fetch, so no module can call a service around it.
 const crypto = require('crypto');
 const cache = require('./cache');
+const db = require('./db');
 const logger = require('./logger');
 
 // timeoutMs: give up after this long; concurrent: calls in flight per process;
-// perSecond: calls started per second per process; cacheSeconds: reuse an
+// perSecond: calls started per second - a total across all workers when a
+// database is configured, otherwise per process; cacheSeconds: reuse an
 // identical successful lookup for this long (0 = never).
 const DEFAULTS = {
   people: { timeoutMs: 45000, concurrent: 6, perSecond: 4, cacheSeconds: 0 },
@@ -33,7 +35,18 @@ function settings(env = process.env) {
   return out;
 }
 
-function create({ fetchImpl, limits = settings(), now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), store = cache } = {}) {
+// Counts a call in the current second for this service, across every process
+// that shares the database. Returns 0 to go ahead, or how many ms to wait.
+async function sharedSlot(name, perSecond) {
+  const r = await db.asSystem(() => db.one(`insert into gateway_windows (service, window_start, count) values ($1, date_trunc('second', now()), 1)
+    on conflict (service) do update set count = case when gateway_windows.window_start = excluded.window_start then gateway_windows.count + 1 else 1 end, window_start = excluded.window_start
+    returning count, (1000 - extract(milliseconds from now())::int % 1000) as left_ms`, [name]));
+  return r.count <= Math.max(1, Math.floor(perSecond)) ? 0 : Math.max(20, r.left_ms);
+}
+
+// shared: (name, perSecond) -> ms to wait (0 = go). When given, perSecond is a
+// total for all processes; without it each process limits only itself.
+function create({ fetchImpl, limits = settings(), now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), store = cache, shared = null } = {}) {
   const state = {};
   const stats = {};
   const st = (name) => (state[name] = state[name] || { inFlight: 0, waiting: [], nextAt: 0, fails: 0, openUntil: 0 });
@@ -43,6 +56,10 @@ function create({ fetchImpl, limits = settings(), now = () => Date.now(), sleep 
   async function acquire(name, lim) {
     const s = st(name);
     if (s.inFlight >= lim.concurrent) await new Promise((r) => s.waiting.push(r)); else s.inFlight++;
+    if (shared) {
+      // if the shared counter cannot be reached, fall through to this process's own pacing
+      try { for (let i = 0; i < 100; i++) { const waitMs = await shared(name, lim.perSecond); if (!waitMs) return; await sleep(waitMs); } } catch { /* below */ }
+    }
     const gap = 1000 / lim.perSecond;
     const at = Math.max(now(), s.nextAt);
     s.nextAt = at + gap;
@@ -99,10 +116,10 @@ let installed = null;
 function install() {
   if (installed) return installed;
   const original = globalThis.fetch;
-  installed = create({ fetchImpl: (...a) => original(...a) });
+  installed = create({ fetchImpl: (...a) => original(...a), shared: db.enabled() ? sharedSlot : null });
   globalThis.fetch = installed;
   return installed;
 }
 const stats = () => (installed ? installed.stats : {});
 
-module.exports = { create, install, stats, settings, DEFAULTS };
+module.exports = { create, install, stats, settings, sharedSlot, DEFAULTS };

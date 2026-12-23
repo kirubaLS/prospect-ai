@@ -84,7 +84,7 @@ export default function AccountPanel({ me, plans, onClose, onChanged, onSignedOu
             <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role"><option value="member">member</option><option value="admin">admin</option></select>
             <button className="px-btn" disabled={busy === 'invite'}>Invite</button>
           </form>}
-          {link && <div className="ac-note"><b>Send this link to {link.email}.</b> It works once, for {link.expiresInDays} days.<div className="ac-link"><input readOnly value={link.link} onFocus={(e) => e.target.select()} /><button className="px-btn" onClick={() => navigator.clipboard.writeText(link.link).then(() => setMsg({ ok: true, text: 'Link copied.' }))}>Copy</button></div></div>}
+          {link && <div className="ac-note">{link.emailed ? <><b>Invitation sent to {link.email}.</b> You can also pass on this link.</> : <b>Send this link to {link.email}.</b>} It works once, for {link.expiresInDays} days.<div className="ac-link"><input readOnly value={link.link} onFocus={(e) => e.target.select()} /><button className="px-btn" onClick={() => navigator.clipboard.writeText(link.link).then(() => setMsg({ ok: true, text: 'Link copied.' }))}>Copy</button></div></div>}
         </section>
 
         {msg && <div className={'ac-note ' + (msg.ok ? 'ok' : 'bad')} role="status">{msg.text}</div>}

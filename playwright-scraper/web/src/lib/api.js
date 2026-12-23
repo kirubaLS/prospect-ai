@@ -31,6 +31,8 @@ export const account = {
   signUp: (b) => call('/auth/signup', json('POST', b)),
   signIn: (b) => call('/auth/login', json('POST', b)),
   signOut: () => call('/auth/logout', json('POST')),
+  forgot: (email) => call('/auth/forgot', json('POST', { email })),
+  reset: (token, password) => call('/auth/reset', json('POST', { token, password })),
   invitePreview: (token) => call('/auth/invite?token=' + encodeURIComponent(token)),
   acceptInvite: (token) => call('/auth/invite/accept', json('POST', { token })),
   switchWorkspace: (workspace) => call('/auth/switch', json('POST', { workspace })),

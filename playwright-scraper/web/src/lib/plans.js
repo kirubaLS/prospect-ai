@@ -1,6 +1,8 @@
 // Plans shown on the landing and pricing pages.
 // PLACEHOLDER PRICES: every number here is an example to be replaced by the
-// business before launch. Nothing in the app charges money yet.
+// business before launch. The monthly limits shown come from the server
+// (src/plans.js) when it is reachable; prices are charged by the payment
+// provider, so keep these numbers the same as the prices set up there.
 export const YEARLY_DISCOUNT = 0.2; // 20% off when billed yearly
 export const CONTACT_EMAIL = ''; // set a sales address to turn "Talk to us" into an email link
 
@@ -34,5 +36,5 @@ export const FAQ = [
   ['Do I need to know job titles?', 'No. Write what you sell and who you want to reach. We turn it into designations and seniority levels and show you what we understood before the search runs.'],
   ['Can I see why a person was picked?', 'Yes. Every person has a fit score, the reason for it, what was confirmed, and a link to the source.'],
   ['Which countries do you cover?', 'You can search any country or region. Results depend on how many people at the company have public LinkedIn profiles.'],
-  ['Can I change or cancel my plan?', 'Yes, at any time. Paid plans are not open yet; today the product is free to try.']
+  ['Can I change or cancel my plan?', 'Yes, at any time, from the account panel in the app.']
 ];

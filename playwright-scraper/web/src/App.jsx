@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api } from './lib/api.js';
+import { api, account } from './lib/api.js';
+import Auth from './pages/Auth.jsx';
 import Composer from './pages/Composer.jsx';
 import Run from './pages/Run.jsx';
 import Wizard from './pages/Wizard.jsx';
@@ -23,10 +24,31 @@ export default function App() {
   useEffect(() => { document.documentElement.dataset.skin = skin; }, [skin]);
   const SkinPick = ({ cls }) => <div className={'skinpick ' + (cls || '')}>{['workspace', 'clean', 'focus', 'sheet', 'bold', 'warm'].map((k) => <button key={k} className={skin === k ? 'on' : ''} onClick={() => setSkin(k)} title={'Look: ' + k}>{k}</button>)}</div>;
 
+  // Accounts: the server says whether sign-in is on (/config). `me` is the signed-in
+  // person with plan and usage; undefined while loading, null when signed out.
+  const [config, setConfig] = useState(null);
+  const [me, setMe] = useState(undefined);
+  const inviteToken = new URLSearchParams(location.search).get('invite');
+  const loadMe = useCallback(() => account.me().then(setMe).catch(() => setMe(null)), []);
+  useEffect(() => { account.config().then((c) => { setConfig(c); if (c.accounts) loadMe(); else setMe(null); }).catch(() => { setConfig({ accounts: false, plans: [] }); setMe(null); }); }, []); // eslint-disable-line
+  useEffect(() => { const h = () => { setMe(null); setJobs([]); }; window.addEventListener('signed-out', h); return () => window.removeEventListener('signed-out', h); }, []);
+  // a signed-in person who opens an invitation link joins that workspace
+  const [joined, setJoined] = useState(false);
+  useEffect(() => {
+    if (!inviteToken || !me || joined) return;
+    setJoined(true);
+    account.acceptInvite(inviteToken).catch((e) => toast(e.message, 'err')).finally(() => { history.replaceState(null, '', location.pathname); try { localStorage.setItem('ui', JSON.stringify('product')); } catch {} location.reload(); });
+  }, [inviteToken, !!me]); // eslint-disable-line
+  const needLogin = !!(config && config.accounts && !me);
+  const canLoad = !!config && !needLogin && me !== undefined;
+
   const refresh = useCallback(async () => { try { const j = await api.jobs(); setJobs(j.jobs); setBusyInfo(j.busy); } catch {} }, []);
-  useEffect(() => { api.presets().then(setInfo).catch((e) => toast('Could not load projects: ' + e.message, 'err')); refresh(); }, []); // eslint-disable-line
+  useEffect(() => { if (!canLoad) return; api.presets().then(setInfo).catch((e) => toast('Could not load projects: ' + e.message, 'err')); refresh(); }, [canLoad, me && me.workspace.id]); // eslint-disable-line
+  // usage in the header follows finished searches
+  const doneCount = jobs.filter((j) => j.status === 'done').length;
+  useEffect(() => { if (config && config.accounts && me) loadMe(); }, [doneCount]); // eslint-disable-line
   const job = jobs.find((j) => j.id === currentId) || null;
-  useInterval(refresh, busy(job) || jobs.some(busy) ? 2500 : 15000);
+  useInterval(() => { if (canLoad) refresh(); }, busy(job) || jobs.some(busy) ? 2500 : 15000);
   useEffect(() => { if (job) setComposer(false); }, [!!job]); // eslint-disable-line
 
   async function startJob(params, file) { const r = await api.start(params, file); return r; }
@@ -53,8 +75,16 @@ export default function App() {
   const [ui, setUi] = useStored('ui', (new URLSearchParams(location.search).get('ui')) || 'landing');
   const [layout, setLayout] = useStored('layout', (new URLSearchParams(location.search).get('layout')) || 'app');
   // The customer screen is the default; the older team screens stay behind "Team view".
-  if (ui === 'landing') return <Landing theme={theme} setTheme={setTheme} onStart={() => { history.replaceState(null, '', location.pathname); setUi('product'); window.scrollTo({ top: 0 }); }} />;
-  if (ui === 'product') return <Product onHome={() => { setUi('landing'); window.scrollTo({ top: 0 }); }} info={info} presets={presets} jobs={jobs} currentId={currentId} setCurrentId={setCurrentId} refresh={refresh} busyInfo={busyInfo} theme={theme} setTheme={setTheme} onTeamView={() => setUi('team')} />;
+  const signedOut = () => { setMe(null); setJobs([]); setCurrentId(null); setUi('landing'); };
+  const accountProps = config && config.accounts && me ? { me, plans: config.plans, reloadMe: (all) => loadMe().then(() => { if (all) { setCurrentId(null); refresh(); } }), onSignedOut: signedOut } : null;
+  if (inviteToken && config && config.accounts && (!me || ui === 'landing')) {
+    if (me) return null; // joining (see the effect above)
+    return <Auth inviteToken={inviteToken} onHome={() => { history.replaceState(null, '', location.pathname); setUi('landing'); }} onDone={() => { history.replaceState(null, '', location.pathname); setUi('product'); loadMe(); }} />;
+  }
+  if (ui === 'landing') return <Landing plans={config && config.plans} signedIn={!!me} theme={theme} setTheme={setTheme} onStart={() => { history.replaceState(null, '', location.pathname); setUi('product'); window.scrollTo({ top: 0 }); }} />;
+  if (!config || me === undefined) return null;
+  if (needLogin) return <Auth onHome={() => setUi('landing')} onDone={() => { setUi('product'); loadMe(); }} />;
+  if (ui === 'product') return <Product account={accountProps} onHome={() => { setUi('landing'); window.scrollTo({ top: 0 }); }} info={info} presets={presets} jobs={jobs} currentId={currentId} setCurrentId={setCurrentId} refresh={refresh} busyInfo={busyInfo} theme={theme} setTheme={setTheme} onTeamView={() => setUi('team')} />;
   if (layout === 'wizard') return <div style={{ minHeight: '100vh' }}><Wizard presets={presets} info={info} jobs={jobs} currentId={currentId} setCurrentId={setCurrentId} refresh={refresh} onSwitchLayout={() => setLayout('app')} theme={theme} setTheme={setTheme} /></div>;
   const summary = job && job.params ? `${job.params.peoplePerCompany}/company · ${job.params.locations?.length ? job.params.locations.length === 1 ? job.params.locations[0] : job.params.locations.length + ' regions' : 'anywhere'} · ${job.params.priorities ? job.params.priorities.length + ' priority groups' : (job.params.icpKeywords || []).length + ' designations'}${job.params.auto ? ` · automatic ${job.params.candidatePool} → ${job.params.finalTarget}` : ''}` : '';
 

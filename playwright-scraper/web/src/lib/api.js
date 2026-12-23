@@ -16,9 +16,34 @@ async function call(url, opts = {}) {
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  // the session ended (or was never there): the app shows the sign-in screen
+  if (r.status === 401 && data && data.signedOut && url !== '/auth/me') window.dispatchEvent(new Event('signed-out'));
   if (!r.ok) { const e = new Error((data && data.error) || `${r.status} ${r.statusText}`); e.status = r.status; e.data = data; throw e; }
   return data;
 }
+
+const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+
+// Accounts, team and plan. Used only when the server has accounts turned on (see /config).
+export const account = {
+  config: () => call('/config'),
+  me: () => call('/auth/me'),
+  signUp: (b) => call('/auth/signup', json('POST', b)),
+  signIn: (b) => call('/auth/login', json('POST', b)),
+  signOut: () => call('/auth/logout', json('POST')),
+  invitePreview: (token) => call('/auth/invite?token=' + encodeURIComponent(token)),
+  acceptInvite: (token) => call('/auth/invite/accept', json('POST', { token })),
+  switchWorkspace: (workspace) => call('/auth/switch', json('POST', { workspace })),
+  changePassword: (current, next) => call('/auth/password', json('POST', { current, next })),
+  members: () => call('/workspace/members'),
+  invite: (email, role) => call('/workspace/invites', json('POST', { email, role })),
+  cancelInvite: (email) => call('/workspace/invites?email=' + encodeURIComponent(email), { method: 'DELETE' }),
+  setRole: (id, role) => call('/workspace/members/' + id, json('POST', { role })),
+  removeMember: (id) => call('/workspace/members/' + id, { method: 'DELETE' }),
+  deleteWorkspace: (confirm) => call('/workspace', json('DELETE', { confirm })),
+  checkout: (plan, period) => call('/billing/checkout', json('POST', { plan, period })),
+  portal: () => call('/billing/portal', json('POST'))
+};
 
 export const api = {
   presets: () => call('/presets'),

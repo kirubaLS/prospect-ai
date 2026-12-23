@@ -11,6 +11,7 @@ const db = require('./db');
 const scrypt = promisify(crypto.scrypt);
 const SESSION_DAYS = parseInt(process.env.SESSION_DAYS || '30', 10);
 const INVITE_DAYS = 7;
+const SIGNUPS_PER_HOUR = parseInt(process.env.SIGNUPS_PER_HOUR || '10', 10); // new accounts per IP address
 const COOKIE = 'pf_session';
 const ROLES = ['owner', 'admin', 'member'];
 
@@ -60,7 +61,7 @@ async function findInvite(c, token) {
 async function signUp({ email, password, name = '', workspaceName = '', invite = null }, meta = {}) {
   email = normEmail(email);
   validate(email, password);
-  if (!(await allow(`signup:${meta.ip || '?'}`, 10, 3600))) throw fail(429, 'too many new accounts from this network - try again later');
+  if (!(await allow(`signup:${meta.ip || '?'}`, SIGNUPS_PER_HOUR, 3600))) throw fail(429, 'too many new accounts from this network - try again later');
   const hash = await hashPassword(password);
   return db.tx(async (c) => {
     if ((await c.query('select 1 from users where email = $1', [email])).rowCount) throw fail(409, 'an account with this email already exists - sign in');

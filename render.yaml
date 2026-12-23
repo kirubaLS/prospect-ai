@@ -51,7 +51,39 @@ services:
         sync: false
       - key: AI_MODEL
         value: claude-haiku-5-5
+      # Accounts and stored searches. Without DATABASE_URL the app runs in memory
+      # with no sign-in. Paste the connection string of a Postgres database here
+      # (Render Postgres, Neon, Supabase ...). See README "Accounts, database and workers".
+      - key: DATABASE_URL
+        sync: false
+      # Erasure requests and server figures (POST /admin/erase, GET /admin/stats). Use a long random value.
+      - key: ADMIN_TOKEN
+        sync: false
+      # Payments (optional until plans are sold): provider keys and price ids.
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_PRICE_STARTER
+        sync: false
+      - key: STRIPE_PRICE_GROWTH
+        sync: false
+      # Where server errors are posted as JSON (an alert channel), optional.
+      - key: ERROR_WEBHOOK_URL
+        sync: false
       - key: NODE_OPTIONS
         value: "--max-old-space-size=400"
       - key: PROJECTS_DIR
         value: /app/projects
+
+# For real load, run the searches on separate workers (a paid "worker" service
+# on Render; the free plan has none). Then set WORKER_EMBEDDED=0 on the web
+# service above and add:
+#
+#  - type: worker
+#    name: prospect-worker
+#    runtime: docker
+#    dockerfilePath: ./Dockerfile
+#    dockerContext: .
+#    dockerCommand: node src/worker.js
+#    envVars: (the same keys as the web service, plus WORKER_CONCURRENCY)

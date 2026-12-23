@@ -1,0 +1,96 @@
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { account } from '../lib/api.js';
+import { PLANS } from '../lib/plans.js';
+import '../account.css';
+
+const fmt = (n) => (n == null ? 'No limit' : Number(n).toLocaleString('en-US'));
+
+// Usage meter shown in the header; opens the account panel.
+export function UsageButton({ me, onClick }) {
+  const { verifiedThisMonth: used, limit } = me.usage;
+  const pct = limit ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  return (
+    <button className={'px-btn ghost ac-usage' + (limit && used >= limit ? ' full' : '')} onClick={onClick} title="Account, plan and team">
+      <span className="ac-avatar">{(me.user.name || me.user.email).slice(0, 1).toUpperCase()}</span>
+      <span className="px-lbl">{limit ? `${fmt(used)} / ${fmt(limit)}` : fmt(used)} verified</span>
+      {limit ? <span className="ac-meter"><i style={{ width: pct + '%' }} /></span> : null}
+    </button>
+  );
+}
+
+export default function AccountPanel({ me, plans, onClose, onChanged, onSignedOut }) {
+  const [team, setTeam] = useState(null);
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState('member');
+  const [link, setLink] = useState(null);
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState('');
+  const manage = me.workspace.role === 'owner' || me.workspace.role === 'admin';
+  const loadTeam = () => account.members().then(setTeam).catch(() => {});
+  useEffect(() => { loadTeam(); }, []);
+  useEffect(() => { const h = (e) => e.key === 'Escape' && onClose(); window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h); }, [onClose]);
+  const run = async (key, fn, ok) => { setBusy(key); setMsg(null); try { const r = await fn(); if (ok) setMsg({ ok: true, text: ok }); return r; } catch (e) { setMsg({ text: e.message }); return null; } finally { setBusy(''); } };
+
+  async function sendInvite(e) {
+    e.preventDefault();
+    const r = await run('invite', () => account.invite(email, role));
+    if (r) { setLink(r); setEmail(''); loadTeam(); }
+  }
+  async function upgrade(plan) {
+    const r = await run('plan-' + plan, () => account.checkout(plan, 'monthly'));
+    if (r && r.url) location.href = r.url;
+  }
+  async function manageBilling() { const r = await run('portal', () => account.portal()); if (r && r.url) location.href = r.url; }
+  async function signOut() { await account.signOut().catch(() => {}); onSignedOut(); }
+
+  const { verifiedThisMonth: used, limit } = me.usage;
+  const pct = limit ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  const prices = Object.fromEntries(PLANS.map((p) => [p.id, p.monthly]));
+  const order = ['free', 'starter', 'growth', 'scale'];
+  const higher = (plans || []).filter((p) => order.indexOf(p.id) > order.indexOf(me.workspace.plan));
+
+  return createPortal(
+    <div className="px-drawer-bg" onClick={onClose}>
+      <aside className="px-drawer ac-panel" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Account">
+        <button className="px-btn ghost icon ac-close" onClick={onClose} aria-label="Close">✕</button>
+        <div className="ac-who"><span className="ac-avatar lg">{(me.user.name || me.user.email).slice(0, 1).toUpperCase()}</span><div><b>{me.user.name || me.user.email}</b><span>{me.user.email}</span></div></div>
+
+        {me.workspaces.length > 1 && <label className="ac-field">Workspace
+          <select value={me.workspace.id} onChange={(e) => run('switch', () => account.switchWorkspace(e.target.value)).then(() => onChanged(true))}>{me.workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>}
+
+        <section className="ac-sec">
+          <h3>Plan and usage</h3>
+          <div className="ac-plan"><div><b>{me.workspace.planName}</b><span>{me.workspace.name}</span></div><span className="px-chip">{me.workspace.role}</span></div>
+          <div className="ac-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><i style={{ width: (limit ? pct : 0) + '%' }} className={pct >= 100 ? 'full' : pct >= 80 ? 'warn' : ''} /></div>
+          <p className="ac-small">{limit ? <><b>{fmt(used)}</b> of {fmt(limit)} verified people used this month.</> : <><b>{fmt(used)}</b> verified people this month. No monthly limit.</>} Up to {me.usage.maxCompaniesPerSearch} companies per search, {me.usage.concurrentSearches} search{me.usage.concurrentSearches === 1 ? '' : 'es'} at once.</p>
+          {limit != null && used >= limit && <div className="ac-note bad">This month's allowance is used up. New searches start again next month, or upgrade now.</div>}
+          {manage && higher.length > 0 && <div className="ac-plans">{higher.map((p) => (
+            <div key={p.id} className="ac-planrow"><div><b>{p.name}</b><span>{p.verifiedPerMonth ? `${fmt(p.verifiedPerMonth)} verified people a month` : 'Custom volume'}{prices[p.id] ? ` · $${prices[p.id]}/month` : ''}</span></div>
+              {me.billing && p.buyOnline ? <button className="px-btn primary" disabled={!!busy} onClick={() => upgrade(p.id)}>{busy === 'plan-' + p.id ? 'Opening…' : 'Upgrade'}</button> : <span className="ac-soon">{p.id === 'scale' ? 'Contact us' : 'Not open yet'}</span>}</div>))}</div>}
+          {manage && me.billing && me.workspace.plan !== 'free' && <button className="px-link" onClick={manageBilling}>Change card, plan or cancel</button>}
+        </section>
+
+        <section className="ac-sec">
+          <h3>Team</h3>
+          {team ? <ul className="ac-team">
+            {team.members.map((m) => <li key={m.id}><span className="ac-avatar">{(m.name || m.email).slice(0, 1).toUpperCase()}</span><div><b>{m.name || m.email}{m.id === me.user.id ? ' (you)' : ''}</b><span>{m.email}</span></div>
+              {me.workspace.role === 'owner' && m.id !== me.user.id ? <select value={m.role} onChange={(e) => run('role', () => account.setRole(m.id, e.target.value)).then(loadTeam)}><option value="owner">owner</option><option value="admin">admin</option><option value="member">member</option></select> : <span className="px-chip">{m.role}</span>}
+              {manage && m.id !== me.user.id && m.role !== 'owner' && <button className="px-link bad" onClick={() => run('rm', () => account.removeMember(m.id)).then(loadTeam)}>Remove</button>}</li>)}
+            {team.invites.map((i) => <li key={i.email} className="pending"><span className="ac-avatar">…</span><div><b>{i.email}</b><span>Invited as {i.role}, not joined yet</span></div>{manage && <button className="px-link" onClick={() => run('ci', () => account.cancelInvite(i.email)).then(loadTeam)}>Cancel</button>}</li>)}
+          </ul> : <p className="ac-small">Loading…</p>}
+          {manage && <form className="ac-invite" onSubmit={sendInvite}>
+            <input type="email" placeholder="colleague@company.com" value={email} onChange={(e) => setEmail(e.target.value)} required aria-label="Email to invite" />
+            <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role"><option value="member">member</option><option value="admin">admin</option></select>
+            <button className="px-btn" disabled={busy === 'invite'}>Invite</button>
+          </form>}
+          {link && <div className="ac-note"><b>Send this link to {link.email}.</b> It works once, for {link.expiresInDays} days.<div className="ac-link"><input readOnly value={link.link} onFocus={(e) => e.target.select()} /><button className="px-btn" onClick={() => navigator.clipboard.writeText(link.link).then(() => setMsg({ ok: true, text: 'Link copied.' }))}>Copy</button></div></div>}
+        </section>
+
+        {msg && <div className={'ac-note ' + (msg.ok ? 'ok' : 'bad')} role="status">{msg.text}</div>}
+        <div className="ac-foot"><button className="px-btn" onClick={signOut}>Sign out</button></div>
+      </aside>
+    </div>,
+    document.querySelector('.px') || document.body
+  );
+}

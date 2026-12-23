@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import AccountPanel, { UsageButton } from './Account.jsx';
 import { api } from '../lib/api.js';
 import { typedToCsv, icpGroups, isGood } from '../lib/icp.js';
 import { useRun } from '../lib/useRun.js';
@@ -45,7 +46,8 @@ const I = {
   down: 'M12 5v14M6 13l6 6 6-6', copy: 'M9 9h11v11H9zM5 15H4V4h11v1', moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z', clock: 'M12 7v5l3 2M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18z', plus: 'M12 5v14M5 12h14', chev: 'M6 9l6 6 6-6'
 };
 
-export default function Product({ info, presets, jobs, currentId, setCurrentId, refresh, busyInfo, theme, setTheme, onTeamView, onHome }) {
+export default function Product({ info, presets, jobs, currentId, setCurrentId, refresh, busyInfo, theme, setTheme, onTeamView, onHome, account }) {
+  const [panel, setPanel] = useState(false);
   const job = jobs.find((j) => j.id === currentId) || null;
   const [screen, setScreen] = useState(job ? 'run' : 'new');
   const [menu, setMenu] = useState(false);
@@ -59,6 +61,7 @@ export default function Product({ info, presets, jobs, currentId, setCurrentId, 
       <header className="px-top">
         <button className="px-brand" onClick={() => setScreen(job ? 'run' : 'new')}><span className="px-logo"><Icon d={I.search} size={15} /></span>Prospect Finder</button>
         <div className="px-top-r">
+          {account && <UsageButton me={account.me} onClick={() => setPanel(true)} />}
           {jobs.length > 0 && (
             <div className="px-menu" onClick={(e) => e.stopPropagation()}>
               <button className="px-btn ghost" onClick={() => setMenu((m) => !m)}><Icon d={I.clock} /><span className="px-lbl">Searches</span><span className="px-count">{jobs.length}</span></button>
@@ -78,6 +81,7 @@ export default function Product({ info, presets, jobs, currentId, setCurrentId, 
           ? <NewSearch key="new" info={info} presets={presets} busyInfo={busyInfo} onStarted={(j) => { refresh(); open(j.id); }} />
           : <RunView key={job.id} job={job} refresh={refresh} />}
       </main>
+      {account && panel && <AccountPanel me={account.me} plans={account.plans} onClose={() => setPanel(false)} onChanged={(all) => account.reloadMe(all)} onSignedOut={account.onSignedOut} />}
       <footer className="px-foot">{onHome && <><button className="px-link" onClick={onHome}>Home and pricing</button> · </>}<button className="px-link" onClick={onTeamView}>Team view</button></footer>
     </div>
   );

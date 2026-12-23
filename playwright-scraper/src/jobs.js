@@ -568,7 +568,9 @@ function companyRow(company, status, note, org) {
 
 // Runs the whole job. `onProgress(state)` is called after each company so
 // a UI can show live counts; `shouldStop()` lets a run end early.
-async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename, params, onProgress = () => {}, shouldStop = () => false, fetchImpl, rows = [], onPool = null }) {
+// `resume` ({ done, state }) continues a run that was interrupted: the first `done`
+// companies are skipped (their rows are already in `rows`) and the counters carry on.
+async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename, params, onProgress = () => {}, shouldStop = () => false, fetchImpl, rows = [], onPool = null, resume = null }) {
   if (!apiKey && !givenSource) throw new Error('the people data source is not configured on the server');
   const source = sources.asSource(givenSource || apiKey);
   const companies = parseCompaniesFile(fileBuffer, filename);
@@ -577,11 +579,19 @@ async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename
   const opts = { ledger, ...(fetchImpl ? { fetchImpl } : {}) };
   // `rows` may be the caller's own array so partial results are downloadable mid-run.
   const state = { total: companies.length, done: 0, found: 0, notFound: 0, noPeople: 0, prospects: 0, errors: 0, current: '', apollo: ledger };
+  const skip = resume && resume.done > 0 ? Math.min(resume.done, companies.length) : 0;
+  if (skip) {
+    const prev = resume.state || {};
+    for (const k of ['found', 'notFound', 'noPeople', 'prospects', 'errors', 'skipped', 'pooled']) if (typeof prev[k] === 'number') state[k] = prev[k];
+    if (prev.apollo && typeof prev.apollo === 'object') for (const [k, v] of Object.entries(prev.apollo)) if (typeof v === 'number' || (v && typeof v === 'object')) ledger[k] = v;
+    state.done = skip;
+    logger.info(`Resuming after ${skip} of ${companies.length} companies`);
+  }
   params = { resolve: 'search', ...params };
   if (params.enrich === false && !('resolve' in (arguments[0].params || {}))) params.resolve = 'none';
   if (params.enrich === true && !('resolve' in (arguments[0].params || {}))) params.resolve = 'apollo';
 
-  for (const company of companies) {
+  for (const company of companies.slice(skip)) {
     if (shouldStop()) {
       logger.warn('Stop requested');
       break;

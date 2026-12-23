@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AccountPanel, { UsageButton } from './Account.jsx';
-import { api } from '../lib/api.js';
+import { api, account as accountApi } from '../lib/api.js';
 import { typedToCsv, icpGroups, isGood } from '../lib/icp.js';
 import { useRun } from '../lib/useRun.js';
 import { useToast, useConfirm, busy } from '../components/ui.jsx';
@@ -48,6 +48,8 @@ const I = {
 
 export default function Product({ info, presets, jobs, currentId, setCurrentId, refresh, busyInfo, theme, setTheme, onTeamView, onHome, account }) {
   const [panel, setPanel] = useState(false);
+  // what the plan includes; without accounts everything is on
+  const features = account ? account.me.features || {} : { activityCheck: true, export: true, filters: true, savedProfiles: true, aiTitles: true };
   const job = jobs.find((j) => j.id === currentId) || null;
   const [screen, setScreen] = useState(job ? 'run' : 'new');
   const [menu, setMenu] = useState(false);
@@ -78,8 +80,8 @@ export default function Product({ info, presets, jobs, currentId, setCurrentId, 
 
       <main className="px-main">
         {screen === 'new' || !job
-          ? <NewSearch key="new" info={info} presets={presets} busyInfo={busyInfo} onStarted={(j) => { refresh(); open(j.id); }} />
-          : <RunView key={job.id} job={job} refresh={refresh} />}
+          ? <NewSearch key="new" info={info} presets={presets} busyInfo={busyInfo} onStarted={(j) => { refresh(); open(j.id); }} signedIn={!!account} features={features} onUpgrade={() => setPanel(true)} />
+          : <RunView key={job.id} job={job} refresh={refresh} features={features} onUpgrade={() => setPanel(true)} />}
       </main>
       {account && panel && <AccountPanel me={account.me} plans={account.plans} onClose={() => setPanel(false)} onChanged={(all) => account.reloadMe(all)} onSignedOut={account.onSignedOut} />}
       <footer className="px-foot">{onHome && <><button className="px-link" onClick={onHome}>Home and pricing</button> · </>}<button className="px-link" onClick={onTeamView}>Team view</button></footer>
@@ -96,8 +98,13 @@ function StatusDot({ job }) {
 // ------------------------------------------------------------------ new search
 const STEPS = ['Your customer', 'Companies', 'Review'];
 
-function NewSearch({ info, presets, busyInfo, onStarted }) {
+function NewSearch({ info, presets, busyInfo, onStarted, signedIn, features = {}, onUpgrade }) {
   const toast = useToast();
+  // saved customer profiles of this workspace (signed-in only)
+  const [saved, setSaved] = useState([]);
+  const [saveName, setSaveName] = useState(null); // null = closed, string = the name being typed
+  const loadSaved = () => { if (signedIn && features.savedProfiles) accountApi.profiles().then((d) => setSaved(d.profiles)).catch(() => {}); };
+  useEffect(loadSaved, [signedIn, features.savedProfiles]); // eslint-disable-line
   const [step, setStep] = useState(0);
   const [dir, setDir] = useState(1);
   const [mode, setMode] = useState('describe');
@@ -126,6 +133,17 @@ function NewSearch({ info, presets, busyInfo, onStarted }) {
       setSpec((s) => ({ geography: p.geography, icp: p.icp, size: p.size || '', exclude: p.excludeText || '', count: p.peoplePerCompany || s.count || 3 }));
     } catch (e) { toast(e.message, 'err'); } finally { setReading(false); }
   }
+  async function useSaved(p) {
+    const t = p.brief || p.spec.icp;
+    setText(t);
+    await understand(t);
+    setSpec({ geography: p.spec.geography || '', icp: p.spec.icp, size: p.spec.size || '', exclude: p.spec.exclude || '', count: p.spec.count || 3 }); // the saved settings win over a fresh reading
+  }
+  async function saveCurrent(e) {
+    e.preventDefault();
+    try { await accountApi.saveProfile(saveName, text, spec); toast('Customer profile saved', 'ok'); setSaveName(null); loadSaved(); } catch (err) { toast(err.message, 'err'); }
+  }
+  async function dropSaved(p) { try { await accountApi.deleteProfile(p.id); loadSaved(); } catch (err) { toast(err.message, 'err'); } }
   const answer = (add) => { const t = text.trim().replace(/[.\s]*$/, '.') + ' ' + add; setText(t); understand(t); };
   function pickPreset(p) { setSlug(p.slug); setSpec({ geography: p.geography || '', icp: p.icp || '', size: p.companySize || '', exclude: p.exclude || '', count: p.peoplePerCompany || 3 }); }
 
@@ -174,6 +192,8 @@ function NewSearch({ info, presets, busyInfo, onStarted }) {
           </div>}
 
           {mode === 'describe' ? <>
+            {saved.length > 0 && <div className="px-saved"><small>Your saved customers</small><div>{saved.map((p) => (
+              <span className="px-savedchip" key={p.id}><button className="px-chip px-pick" onClick={() => useSaved(p)} title={p.brief || p.spec.icp}>{p.name}</button><button className="px-x" aria-label={'Delete ' + p.name} onClick={() => dropSaved(p)}>×</button></span>))}</div></div>}
             <div className={'px-brief' + (reading ? ' reading' : '')}>
               <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Example: We sell fleet tracking to logistics companies in South India. Reach the operations and fleet heads, 3 people per company." rows={4} onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') understand(); }} />
               <div className="px-brief-bar">
@@ -203,6 +223,11 @@ function NewSearch({ info, presets, busyInfo, onStarted }) {
                   <div>{q.options.map((o) => <button key={o.label} className="px-chip px-pick" onClick={() => answer(o.add)}>{o.label}</button>)}</div>
                 </div>))}
               <button className="px-link" onClick={() => setEdit((e) => !e)}>{edit ? 'Hide details' : 'Edit the details yourself'}</button>
+              {signedIn && profile.ready && (features.savedProfiles
+                ? (saveName == null
+                  ? <button className="px-link px-save" onClick={() => setSaveName(String(((profile.understood.find((u) => u.label === 'Who') || {}).value) || 'My customer').split(':')[0].slice(0, 40))}>Save this customer for next time</button>
+                  : <form className="px-saveform" onSubmit={saveCurrent}><input value={saveName} onChange={(e) => setSaveName(e.target.value)} maxLength={80} required autoFocus aria-label="Profile name" /><button className="px-btn primary">Save</button><button type="button" className="px-btn ghost" onClick={() => setSaveName(null)}>Cancel</button></form>)
+                : <button className="px-link px-save" onClick={onUpgrade}>Save this customer for next time<span className="px-lock">Upgrade</span></button>)}
               {edit && <SpecEditor spec={spec} setSpec={setSpec} />}
             </div>}
           </> : <>
@@ -281,7 +306,7 @@ const SORTS = [['fit', 'Best fit'], ['company', 'Company'], ['activity', 'Most a
 const actRank = (r) => ({ high: 0, medium: 1, low: 2 }[String(r.activity || '').toLowerCase()] ?? 3);
 const vRank = (r) => { const i = VERIFY.indexOf(r.verification); return i < 0 ? 9 : i; };
 
-function RunView({ job, refresh }) {
+function RunView({ job, refresh, features = {}, onUpgrade }) {
   const run = useRun(job, refresh);
   const toast = useToast(); const confirm = useConfirm();
   const { rows, loading, people, companies, live } = run;
@@ -327,10 +352,11 @@ function RunView({ job, refresh }) {
         <div className="px-actions">
           {live && job.status !== 'done' && <button className="px-btn ghost" onClick={cancel}>Stop</button>}
           <button className="px-btn ghost" onClick={copy}><Icon d={I.copy} />Copy</button>
-          <a className="px-btn primary" href={api.downloadUrl(job.id, 'xlsx')}><Icon d={I.down} />Excel</a>
+          {features.export ? <a className="px-btn primary" href={api.downloadUrl(job.id, 'xlsx')}><Icon d={I.down} />Excel</a> : <button className="px-btn" onClick={onUpgrade} title="Excel and CSV download is part of a paid plan. Copy works on every plan."><Icon d={I.down} />Excel<span className="px-lock">Upgrade</span></button>}
         </div>
       </div>
 
+      {job.notice && <div className="px-notice" role="status"><span>{job.notice}</span>{onUpgrade && <button className="px-link" onClick={onUpgrade}>See plans</button>}</div>}
       <Progress job={job} />
 
       <div className="px-stats">

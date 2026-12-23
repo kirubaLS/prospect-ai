@@ -116,6 +116,29 @@ async function start(store, ws, n, tag) {
   await auth.startReset('a@x.io', { ip: '4.4.4.7' });
   assert.strictEqual(await auth.startReset('a@x.io', { ip: '4.4.4.7' }), null, 'reset links are limited per address');
 
+  // ---- sign-in with Google: verified address -> existing or new account ----
+  const google = require('../src/google');
+  const genv = { GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csecret' };
+  assert.ok(google.authUrl('https://site/auth/google/callback', 'st', genv).includes('redirect_uri=https%3A%2F%2Fsite%2Fauth%2Fgoogle%2Fcallback'));
+  const gfetch = (info) => async (u, init) => (String(u).includes('/token') ? (assert.ok(init.body.includes('client_secret=csecret') && init.body.includes('code=the-code')), new Response(JSON.stringify({ access_token: 'at' }), { status: 200 })) : (assert.strictEqual(init.headers.Authorization, 'Bearer at'), new Response(JSON.stringify(info), { status: 200 })));
+  assert.deepStrictEqual(await google.profileFromCode('the-code', 'https://site/cb', { env: genv, fetchImpl: gfetch({ email: 'G@New.io', email_verified: true, name: 'Gia' }) }), { email: 'g@new.io', name: 'Gia' });
+  await assert.rejects(() => google.profileFromCode('the-code', 'https://site/cb', { env: genv, fetchImpl: gfetch({ email: 'g@new.io', email_verified: false }) }), /not verified/);
+  await assert.rejects(() => google.profileFromCode('the-code', 'https://site/cb', { env: genv, fetchImpl: async () => new Response('{}', { status: 400 }) }), /did not complete/);
+  const g1 = await auth.signInVerified({ email: 'g@new.io', name: 'Gia' }, { ip: '5.5.5.5' });
+  assert.strictEqual((await auth.sessionOf(g1.token)).role, 'owner', 'a new person gets their own workspace');
+  await assert.rejects(() => auth.signIn({ email: 'g@new.io', password: 'none' }, { ip: '5.5.5.6' }), /wrong email or password/);
+  const g2 = await auth.signInVerified({ email: 'g@new.io', name: 'Gia' }, { ip: '5.5.5.5' });
+  assert.strictEqual(g2.userId, g1.userId, 'the second time it is the same account');
+  const gExisting = await auth.signInVerified({ email: 'a@x.io' }, { ip: '5.5.5.5' });
+  assert.strictEqual(gExisting.userId, a.userId, 'an existing account with that address is used');
+  const ginv = await auth.invite({ ...sa, role: 'owner' }, { email: 'h@new.io', role: 'admin' });
+  const g3 = await auth.signInVerified({ email: 'h@new.io', name: 'Hal', invite: ginv.token }, { ip: '5.5.5.5' });
+  const sg3 = await auth.sessionOf(g3.token);
+  assert.ok(sg3.workspaceId === a.workspaceId && sg3.role === 'admin', 'an invited person joins the inviting workspace');
+  const ginv2 = await auth.invite({ ...sa, role: 'owner' }, { email: 'i@new.io', role: 'admin' });
+  const g4 = await auth.signInVerified({ email: 'other@new.io', invite: ginv2.token }, { ip: '5.5.5.5' });
+  assert.notStrictEqual((await auth.sessionOf(g4.token)).workspaceId, a.workspaceId, 'an invitation for another address is not honoured');
+
   // ---- calls per second are counted across all workers ----
   const gw = require('../src/gateway');
   const waits = await Promise.all(Array.from({ length: 12 }, () => gw.sharedSlot('test-service', 5)));
@@ -182,6 +205,39 @@ async function start(store, ws, n, tag) {
   await db.query("insert into usage_ledger (workspace_id, kind, units, unique_key) select $1, 'verified_person', 1, 'fill:' || g from generate_series(1, 30) g", [b.workspaceId]);
   assert.ok(await records.usedThisMonth(b.workspaceId) >= 25, 'workspace b is now over the free limit');
   assert.throws(() => engine.createJob({ workspaceId: b.workspaceId, fileBuffer: csv(30), filename: 'c.csv', icp: 'IT', peoplePerCompany: 2, resolve: 'none', maxCompanies: 25 }), /your plan allows 25/);
+
+  // ---- plan features: what a plan does not include is left out and said so ----
+  const { planOf } = require('../src/plans');
+  const profiles = require('../src/profiles');
+  const mk = (features) => engine.createJob({ workspaceId: b.workspaceId, fileBuffer: csv(2), filename: 'c.csv', icp: 'IT', peoplePerCompany: 2, resolve: 'none', auto: true, activityCheck: true, size: '50-500', exclude: 'staffing agencies', features }).job;
+  const freeJob = mk(planOf('free').features);
+  assert.strictEqual(freeJob.params.auto, false); assert.strictEqual(freeJob.params.activityCheck, false);
+  assert.strictEqual(freeJob.params.companySize, null); assert.deepStrictEqual(freeJob.params.exclude, []);
+  assert.strictEqual(freeJob.params.ai, null); assert.strictEqual(freeJob.params.aiOff, true);
+  assert.ok(/activity check/.test(freeJob.notice) && /filters/.test(freeJob.notice));
+  const starterJob = mk(planOf('starter').features);
+  assert.strictEqual(starterJob.params.auto, true); assert.strictEqual(starterJob.params.companySize, null); assert.ok(/filters/.test(starterJob.notice) && !/activity/.test(starterJob.notice));
+  const growthJob = mk(planOf('growth').features);
+  assert.ok(growthJob.params.companySize && growthJob.params.exclude.length === 1 && !growthJob.notice && !growthJob.params.aiOff);
+  assert.ok(!mk(null).notice, 'without accounts nothing is held back');
+  await store.create(freeJob, csv(2), { type: 'run' });
+  assert.strictEqual((await store.open(freeJob.id)).params.ai, null, 'AI reading stays off when the search is opened again');
+  await store.remove(freeJob.id);
+
+  // ---- saved customer profiles belong to one workspace ----
+  const ctxA = { workspaceId: a.workspaceId, userId: a.userId };
+  const ctxB = { workspaceId: b.workspaceId, userId: b.userId };
+  await assert.rejects(() => profiles.save(ctxA, { name: '', spec: { icp: 'IT' } }), /name/);
+  await assert.rejects(() => profiles.save(ctxA, { name: 'x', spec: { icp: '' } }), /designations/);
+  const p1 = await db.asWorkspace(a.workspaceId, () => profiles.save(ctxA, { name: 'IT buyers', brief: 'We sell IT tools', spec: { icp: 'CIO, IT Director', geography: 'India', count: 99 } }));
+  assert.strictEqual(p1.spec.count, 10, 'the count is kept in range');
+  const p1b = await profiles.save(ctxA, { name: 'IT buyers', brief: 'changed', spec: { icp: 'CTO' } });
+  assert.strictEqual(p1b.id, p1.id, 'the same name replaces the profile');
+  assert.strictEqual((await profiles.list(ctxA)).length, 1);
+  assert.strictEqual((await profiles.list(ctxB)).length, 0);
+  await assert.rejects(() => profiles.remove(ctxB, p1.id), /no such profile/);
+  assert.strictEqual((await db.asWorkspace(b.workspaceId, () => db.query('select id from customer_profiles'))).rowCount, 0);
+  await profiles.remove(ctxA, p1.id);
 
   // ---- billing: only a signed, fresh event changes the plan, and only once ----
   const sign = (body, t = Math.floor(Date.now() / 1000), secret = 'whsec_placeholder') => `t=${t},v1=${crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}`;

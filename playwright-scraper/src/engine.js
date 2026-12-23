@@ -352,7 +352,14 @@ function publicJob(j, ahead = null) {
 }
 
 // Checks the request and builds the job record plus its first task. Nothing is stored here.
-function createJob({ owner = null, workspaceId = 'local', createdBy = null, fileBuffer, filename, project = null, geography, icp, size = '', exclude = '', peoplePerCompany, label, resolve, activityCheck = false, activityScheme = 'standard', activityMaxItems = null, activityAutoFill = false, auto = false, candidatePool = 7, autoRounds = 2, maxCompanies = null }) {
+function createJob({ owner = null, workspaceId = 'local', createdBy = null, fileBuffer, filename, project = null, geography, icp, size = '', exclude = '', peoplePerCompany, label, resolve, activityCheck = false, activityScheme = 'standard', activityMaxItems = null, activityAutoFill = false, auto = false, candidatePool = 7, autoRounds = 2, maxCompanies = null, features = null }) {
+  // `features` (accounts mode) is what the workspace's plan includes; anything else asked for is left out and noted
+  const left = [];
+  if (features) {
+    if (!features.activityCheck) { if (auto || activityCheck) left.push('the LinkedIn activity check'); auto = false; activityCheck = false; activityAutoFill = false; }
+    if (!features.filters && (String(size || '').trim() || String(exclude || '').trim())) { left.push('the company size and "not wanted" filters'); size = ''; exclude = ''; }
+  }
+  const aiOff = !!(features && !features.aiTitles);
   if (!PEOPLE_SOURCE) throw new Error('the people data source is not configured on the server');
   const finalTarget = Math.min(MAX_PEOPLE_PER_COMPANY, Math.max(1, parseInt(peoplePerCompany, 10) || 4));
   // Single-click automation searches a wider pool per company (7 by default),
@@ -385,7 +392,8 @@ function createJob({ owner = null, workspaceId = 'local', createdBy = null, file
     paramsText: { geography, icp },
     pools: {}, // company key -> matches not yet looked at (auto mode)
     expansions: {}, // company key -> [{ priority, added: [...designations] }]
-    params: { ...secrets(), locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), roleMatching: ROLE_MATCHING, picker: PICKER, companySize: parseSize(size), exclude: String(exclude || '').split(/[,;\n]+/).map((x) => x.trim()).filter((x) => x.length >= 3).slice(0, 20), research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
+    notice: left.length ? `Not included in your plan, so left out of this search: ${left.join(' and ')}.` : null,
+    params: { ...secrets(), ...(aiOff ? { ai: null, aiOff: true } : {}), locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), roleMatching: ROLE_MATCHING, picker: PICKER, companySize: parseSize(size), exclude: String(exclude || '').split(/[,;\n]+/).map((x) => x.trim()).filter((x) => x.length >= 3).slice(0, 20), research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
     status: 'queued',
     queuedAt: new Date().toISOString(),
     startedAt: null,

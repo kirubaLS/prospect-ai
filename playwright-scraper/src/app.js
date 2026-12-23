@@ -25,11 +25,13 @@ const db = require('./db');
 const auth = require('./auth');
 const billing = require('./billing');
 const mailer = require('./mailer');
+const google = require('./google');
 const records = require('./records');
 const ops = require('./ops');
 const gateway = require('./gateway');
 const cache = require('./cache');
-const { PLANS, planOf } = require('./plans');
+const { PLANS, planOf, planWith, FULL } = require('./plans');
+const profiles = require('./profiles');
 const { MemoryStore } = require('./stores/memory');
 const { PgStore } = require('./stores/pg');
 const { startWorker } = require('./worker');
@@ -146,7 +148,10 @@ function serveStatic(res, rel) {
   return true;
 }
 
-const publicPlans = () => Object.entries(PLANS).map(([id, p]) => ({ id, name: p.name, verifiedPerMonth: p.verifiedPerMonth, concurrentSearches: p.concurrentSearches, maxCompaniesPerSearch: p.maxCompaniesPerSearch, buyOnline: Object.values(billing.priceIds()).some((v) => v.plan === id) }));
+// what the asker's plan includes; without accounts everything is on
+const featuresOf = (ctx) => (ACCOUNTS ? planOf(ctx && ctx.plan).features || {} : FULL);
+const needPlan = (feature, what) => Object.assign(new Error(`${what} is part of the ${planWith(feature)} plan - upgrade to use it`), { status: 402, upgrade: true });
+const publicPlans = () => Object.entries(PLANS).map(([id, p]) => ({ id, name: p.name, verifiedPerMonth: p.verifiedPerMonth, concurrentSearches: p.concurrentSearches, maxCompaniesPerSearch: p.maxCompaniesPerSearch, features: p.features || {}, buyOnline: Object.values(billing.priceIds()).some((v) => v.plan === id) }));
 
 async function account(ctx) {
   const plan = planOf(ctx.plan);
@@ -154,6 +159,7 @@ async function account(ctx) {
     user: { id: ctx.userId, email: ctx.email, name: ctx.name },
     workspace: { id: ctx.workspaceId, name: ctx.workspaceName, role: ctx.role, plan: ctx.plan, planName: plan.name },
     usage: { verifiedThisMonth: await records.usedThisMonth(ctx.workspaceId), limit: plan.verifiedPerMonth, concurrentSearches: plan.concurrentSearches, maxCompaniesPerSearch: plan.maxCompaniesPerSearch },
+    features: featuresOf(ctx),
     workspaces: await auth.workspacesOf(ctx.userId),
     billing: billing.configured()
   };
@@ -190,6 +196,33 @@ async function accountRoutes(req, res, url, send) {
     const s = await auth.signIn({ email: b.email, password: b.password }, meta);
     await ops.audit(s, 'user.signed_in', null, meta.ip);
     return send(200, { ok: true }, withCookie(s.token));
+  }
+  // Continue with Google: go to Google, come back with a code, sign in.
+  if (p === '/auth/google' || p === '/auth/google/callback') {
+    if (!google.configured()) return send(404, { error: 'Google sign-in is not set up on this server' });
+    const redirectUri = `${baseUrlOf(req)}/auth/google/callback`;
+    const secure = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https' ? '; Secure' : '';
+    const back = (query, headers = {}) => { res.writeHead(302, { Location: `/${query}`, 'Cache-Control': 'no-store', ...headers }); res.end(); };
+    if (p === '/auth/google') {
+      // the state value ties the answer to this browser; the invitation rides along in the same cookie
+      const state = google.newState();
+      const invite = String(url.searchParams.get('invite') || '').replace(/[^\w-]/g, '').slice(0, 80);
+      res.writeHead(302, { Location: google.authUrl(redirectUri, state), 'Cache-Control': 'no-store', 'Set-Cookie': `pf_oauth=${state}.${invite}; Path=/auth/google; HttpOnly; SameSite=Lax; Max-Age=600${secure}` });
+      return res.end();
+    }
+    const clear = { 'Set-Cookie': `pf_oauth=; Path=/auth/google; HttpOnly; SameSite=Lax; Max-Age=0${secure}` };
+    const [state, invite] = ((String(req.headers.cookie || '').match(/(?:^|;\s*)pf_oauth=([^;]+)/) || [])[1] || '').split('.');
+    const given = url.searchParams.get('state') || '';
+    if (!state || given.length !== state.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(state)) || !url.searchParams.get('code')) return back('?signin=failed', clear);
+    try {
+      const who = await google.profileFromCode(url.searchParams.get('code'), redirectUri);
+      const s = await auth.signInVerified({ ...who, invite: invite || null }, meta);
+      await ops.audit(s, 'user.signed_in', { with: 'google' }, meta.ip);
+      return back('?signin=ok', { 'Set-Cookie': [clear['Set-Cookie'], auth.cookieHeader(s.token, req)] });
+    } catch (err) {
+      logger.warn(`Google sign-in failed: ${err.message}`);
+      return back('?signin=failed', clear);
+    }
   }
   if (p === '/auth/forgot' && req.method === 'POST') {
     // the same answer whether or not the address has an account
@@ -308,7 +341,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD' && url.pathname !== '/billing/webhook' && !sameOrigin(req)) return send(403, { error: 'request from another site refused' });
 
     // what this server offers, read by the web app before anything else
-    if (url.pathname === '/config') return send(200, { accounts: ACCOUNTS, billing: ACCOUNTS && billing.configured(), email: ACCOUNTS && mailer.configured(), plans: publicPlans() });
+    if (url.pathname === '/config') return send(200, { accounts: ACCOUNTS, billing: ACCOUNTS && billing.configured(), email: ACCOUNTS && mailer.configured(), google: ACCOUNTS && google.configured(), plans: publicPlans() });
     if (url.pathname === '/plans') return send(200, { plans: publicPlans() });
     if (/^\/(auth|workspace|billing|admin)(\/|$)/.test(url.pathname)) {
       if (!ACCOUNTS) return send(404, { error: 'accounts are not enabled on this server (no database configured)' });
@@ -329,6 +362,18 @@ const server = http.createServer(async (req, res) => {
       try { text = String(JSON.parse((await readBody(req, MAX_JSON_BYTES)).toString('utf8') || '{}').text || ''); } catch { return send(400, { error: 'send the description as JSON: {"text": "..."}' }); }
       if (!text.trim()) return send(400, { error: 'describe your customer first' });
       return send(200, await brief.understand(text, { ai: AI.configured ? AI : null, llm: LLM.configured ? LLM : null }));
+    }
+
+    // Saved customer profiles (accounts only).
+    const pm = url.pathname.match(/^\/profiles(?:\/([\w-]+))?$/);
+    if (pm) {
+      if (!ACCOUNTS) return send(200, { profiles: [], available: false });
+      const can = !!featuresOf(ctx).savedProfiles;
+      if (req.method === 'GET' && !pm[1]) return send(200, { profiles: can ? await profiles.list(ctx) : [], available: can, plan: planWith('savedProfiles') });
+      if (!can) throw needPlan('savedProfiles', 'Saving customer profiles');
+      if (req.method === 'POST' && !pm[1]) { const saved = await profiles.save(ctx, await readJson(req)); await ops.audit(ctx, 'profile.saved', { name: saved.name }, ipOf(req)); return send(201, saved); }
+      if (req.method === 'DELETE' && pm[1]) { await profiles.remove(ctx, pm[1]); return send(200, { ok: true }); }
+      return send(405, { error: 'method not allowed' });
     }
 
     if (url.pathname === '/jobs' && req.method === 'GET') {
@@ -360,7 +405,7 @@ const server = http.createServer(async (req, res) => {
       // and the label always come from the project.
       const ov = (k) => url.searchParams.get(k);
       const edited = !!(ov('geography') || ov('icp') || ov('count'));
-      const who = { owner: ctx.owner || null, workspaceId: ctx.workspaceId, createdBy: ctx.userId || null, maxCompanies: plan ? plan.maxCompaniesPerSearch : null };
+      const who = { owner: ctx.owner || null, workspaceId: ctx.workspaceId, createdBy: ctx.userId || null, maxCompanies: plan ? plan.maxCompaniesPerSearch : null, features: ACCOUNTS ? featuresOf(ctx) : null };
       const { job, task } = engine.createJob(preset ? {
         ...who,
         fileBuffer: body,
@@ -444,6 +489,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST') {
         // Any job may be checked once the activity service is configured; the
         // project's flag only picks the scheme and whether auto-fill runs.
+        if (!featuresOf(ctx).activityCheck) throw needPlan('activityCheck', 'The LinkedIn activity check');
         if (!APIFY.configured) return send(400, { error: `activity-check tokens missing on the server: ${APIFY.missing.join(', ')}` });
         if (working) return send(409, { error: 'wait for the job to finish' });
         // Incremental by default: only people without a label (new after a
@@ -503,6 +549,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': buffer.length, 'Cache-Control': 'no-store' });
         return res.end(buffer);
       }
+      if (!featuresOf(ctx).export) throw needPlan('export', 'Excel and CSV download');
       const { buffer, contentType, extension } = exportRows(job.rows, format);
       const base = (job.label || 'prospects').replace(/[^\w.-]+/g, '_').replace(/\.(csv|xlsx|xls)$/i, '');
       await ops.audit(ctx, 'search.exported', { search: job.id, format, rows: job.rows.length }, ipOf(req));
@@ -520,7 +567,7 @@ const server = http.createServer(async (req, res) => {
     const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 400;
     if (status >= 500 || !err.status) logger.error(`${req.method} ${url.pathname} failed: ${err.message}`);
     if (status >= 500) ops.reportError(err, { where: `${req.method} ${url.pathname}` });
-    if (!res.headersSent) send(status, { error: err.message });
+    if (!res.headersSent) send(status, { error: err.message, ...(err.upgrade ? { upgrade: true } : {}) });
   }
 });
 

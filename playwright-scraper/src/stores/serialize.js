@@ -13,7 +13,9 @@ function toState(job, summary) {
 }
 
 function fromState(state, rows, secrets = {}) {
-  return { ...state, params: { ...(state.params || {}), ...secrets }, rows: rows || [] };
+  const params = { ...(state.params || {}), ...secrets };
+  if (params.aiOff) params.ai = null; // the plan this search ran on has no AI reading
+  return { ...state, params, rows: rows || [] };
 }
 
 module.exports = { toState, fromState, SECRET_PARAMS };

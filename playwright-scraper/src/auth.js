@@ -183,6 +183,41 @@ async function changePassword(ctx, current, next, keepToken) {
   await db.query('delete from sessions where user_id = $1 and token_hash <> $2', [ctx.userId, sha(keepToken || '')]); // other devices are signed out
 }
 
+// Sign-in through an outside provider that has verified the email (Google).
+// An existing account with that address is used; otherwise one is created
+// (in the inviting workspace when an invitation is given). Such an account
+// has no password until the person sets one with "Forgot password?".
+async function signInVerified({ email, name = '', invite = null }, meta = {}) {
+  email = normEmail(email);
+  return db.tx(async (c) => {
+    const inv = await findInvite(c, invite);
+    let user = (await c.query('select id from users where email = $1', [email])).rows[0];
+    let workspaceId = null;
+    if (!user) {
+      if (!(await allow(`signup:${meta.ip || '?'}`, SIGNUPS_PER_HOUR, 3600))) throw fail(429, 'too many new accounts from this network - try again later');
+      user = { id: newId('usr') };
+      await c.query("insert into users (id, email, name, password_hash) values ($1, $2, $3, 'none')", [user.id, email, String(name).trim().slice(0, 100)]);
+      if (!inv || inv.email !== email) {
+        workspaceId = newId('ws');
+        await c.query('insert into workspaces (id, name) values ($1, $2)', [workspaceId, `${String(name).trim() || email.split('@')[0]}'s workspace`]);
+        await c.query("insert into memberships (user_id, workspace_id, role) values ($1, $2, 'owner')", [user.id, workspaceId]);
+      }
+    }
+    if (inv && inv.email === email) {
+      workspaceId = inv.workspace_id;
+      await c.query('insert into memberships (user_id, workspace_id, role) values ($1, $2, $3) on conflict do nothing', [user.id, workspaceId, inv.role]);
+      await c.query('update invites set accepted_at = now() where token_hash = $1', [inv.token_hash]);
+    }
+    if (!workspaceId) {
+      const m = (await c.query('select workspace_id from memberships where user_id = $1 order by created_at limit 1', [user.id])).rows[0];
+      if (!m) throw fail(403, 'this account is not in any workspace - ask your team for an invitation');
+      workspaceId = m.workspace_id;
+    }
+    await c.query('update users set last_login_at = now() where id = $1', [user.id]);
+    return { token: await createSession(c, user.id, workspaceId, meta), userId: user.id, workspaceId };
+  });
+}
+
 // ---- forgotten password ----
 // Returns { email, token } for the reset link, or null when the address has no
 // account or asks too often. The caller answers the same in both cases, so
@@ -223,4 +258,4 @@ function cookieHeader(token, req) {
   return `${COOKIE}=${token ? encodeURIComponent(token) : ''}; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=${token ? SESSION_DAYS * 86400 : 0}`;
 }
 
-module.exports = { signUp, signIn, signOut, sessionOf, workspacesOf, switchWorkspace, members, invite, invitePreview, acceptInvite, cancelInvite, setRole, removeMember, changePassword, startReset, finishReset, canManage, allow, readCookie, cookieHeader, hashPassword, checkPassword, COOKIE };
+module.exports = { signUp, signIn, signInVerified, signOut, sessionOf, workspacesOf, switchWorkspace, members, invite, invitePreview, acceptInvite, cancelInvite, setRole, removeMember, changePassword, startReset, finishReset, canManage, allow, readCookie, cookieHeader, hashPassword, checkPassword, COOKIE };

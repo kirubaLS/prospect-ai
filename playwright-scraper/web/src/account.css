@@ -11,6 +11,9 @@
 .ac-card input:focus, .ac-panel input:focus, .ac-panel select:focus { border-color: var(--px-accent); box-shadow: 0 0 0 3px var(--px-accent-soft); }
 .ac-card input[readonly] { background: var(--bg); color: var(--ink-2); }
 .px-btn.wide { width: 100%; }
+.ac-google { gap: 10px; }
+.ac-or { display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 12.5px; }
+.ac-or::before, .ac-or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
 .ac-forgot { align-self: flex-end; margin-top: -6px; font-size: 13.5px; }
 .ac-switch { margin: 0; text-align: center; color: var(--ink-2); font-size: 14px; }
 .ac-note { border-radius: 10px; padding: 10px 12px; font-size: 13.5px; background: var(--px-accent-soft); color: var(--ink); line-height: 1.45; }

@@ -30,6 +30,8 @@ export default function App() {
   const [me, setMe] = useState(undefined);
   const inviteToken = new URLSearchParams(location.search).get('invite');
   const resetToken = new URLSearchParams(location.search).get('reset');
+  // back from Google: ?signin=ok opens the app, ?signin=failed shows the sign-in screen with a message
+  const [signinResult] = useState(() => new URLSearchParams(location.search).get('signin'));
   const loadMe = useCallback(() => account.me().then(setMe).catch(() => setMe(null)), []);
   useEffect(() => { account.config().then((c) => { setConfig(c); if (c.accounts) loadMe(); else setMe(null); }).catch(() => { setConfig({ accounts: false, plans: [] }); setMe(null); }); }, []); // eslint-disable-line
   useEffect(() => { const h = () => { setMe(null); setJobs([]); }; window.addEventListener('signed-out', h); return () => window.removeEventListener('signed-out', h); }, []);
@@ -41,6 +43,7 @@ export default function App() {
     account.acceptInvite(inviteToken).catch((e) => toast(e.message, 'err')).finally(() => { history.replaceState(null, '', location.pathname); try { localStorage.setItem('ui', JSON.stringify('product')); } catch {} location.reload(); });
   }, [inviteToken, !!me]); // eslint-disable-line
   const needLogin = !!(config && config.accounts && !me);
+  useEffect(() => { if (!signinResult) return; history.replaceState(null, '', location.pathname); setUi('product'); }, []); // eslint-disable-line
   const canLoad = !!config && !needLogin && me !== undefined;
 
   const refresh = useCallback(async () => { try { const j = await api.jobs(); setJobs(j.jobs); setBusyInfo(j.busy); } catch {} }, []);
@@ -80,12 +83,12 @@ export default function App() {
   const accountProps = config && config.accounts && me ? { me, plans: config.plans, reloadMe: (all) => loadMe().then(() => { if (all) { setCurrentId(null); refresh(); } }), onSignedOut: signedOut } : null;
   if (inviteToken && config && config.accounts && (!me || ui === 'landing')) {
     if (me) return null; // joining (see the effect above)
-    return <Auth inviteToken={inviteToken} onHome={() => { history.replaceState(null, '', location.pathname); setUi('landing'); }} onDone={() => { history.replaceState(null, '', location.pathname); setUi('product'); loadMe(); }} />;
+    return <Auth google={config.google} inviteToken={inviteToken} onHome={() => { history.replaceState(null, '', location.pathname); setUi('landing'); }} onDone={() => { history.replaceState(null, '', location.pathname); setUi('product'); loadMe(); }} />;
   }
   if (resetToken && config && config.accounts && !me) return <Auth resetToken={resetToken} onHome={() => { history.replaceState(null, '', location.pathname); setUi('landing'); }} onDone={() => { setUi('product'); loadMe(); }} />;
   if (ui === 'landing') return <Landing plans={config && config.plans} signedIn={!!me} theme={theme} setTheme={setTheme} onStart={() => { history.replaceState(null, '', location.pathname); setUi('product'); window.scrollTo({ top: 0 }); }} />;
   if (!config || me === undefined) return null;
-  if (needLogin) return <Auth onHome={() => setUi('landing')} onDone={() => { setUi('product'); loadMe(); }} />;
+  if (needLogin) return <Auth google={config.google} failed={signinResult === 'failed'} onHome={() => setUi('landing')} onDone={() => { setUi('product'); loadMe(); }} />;
   if (ui === 'product') return <Product account={accountProps} onHome={() => { setUi('landing'); window.scrollTo({ top: 0 }); }} info={info} presets={presets} jobs={jobs} currentId={currentId} setCurrentId={setCurrentId} refresh={refresh} busyInfo={busyInfo} theme={theme} setTheme={setTheme} onTeamView={() => setUi('team')} />;
   if (layout === 'wizard') return <div style={{ minHeight: '100vh' }}><Wizard presets={presets} info={info} jobs={jobs} currentId={currentId} setCurrentId={setCurrentId} refresh={refresh} onSwitchLayout={() => setLayout('app')} theme={theme} setTheme={setTheme} /></div>;
   const summary = job && job.params ? `${job.params.peoplePerCompany}/company · ${job.params.locations?.length ? job.params.locations.length === 1 ? job.params.locations[0] : job.params.locations.length + ' regions' : 'anywhere'} · ${job.params.priorities ? job.params.priorities.length + ' priority groups' : (job.params.icpKeywords || []).length + ' designations'}${job.params.auto ? ` · automatic ${job.params.candidatePool} → ${job.params.finalTarget}` : ''}` : '';

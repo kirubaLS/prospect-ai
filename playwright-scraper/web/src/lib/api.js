@@ -43,6 +43,9 @@ export const account = {
   setRole: (id, role) => call('/workspace/members/' + id, json('POST', { role })),
   removeMember: (id) => call('/workspace/members/' + id, { method: 'DELETE' }),
   deleteWorkspace: (confirm) => call('/workspace', json('DELETE', { confirm })),
+  profiles: () => call('/profiles'),
+  saveProfile: (name, brief, spec) => call('/profiles', json('POST', { name, brief, spec })),
+  deleteProfile: (id) => call('/profiles/' + id, { method: 'DELETE' }),
   checkout: (plan, period) => call('/billing/checkout', json('POST', { plan, period })),
   portal: () => call('/billing/portal', json('POST'))
 };

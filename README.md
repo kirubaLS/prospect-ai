@@ -254,6 +254,7 @@ Settings (environment variables):
 | `PUBLIC_URL` | the site's address, used in invitation and payment links |
 | `RETENTION_DAYS`, `SESSION_DAYS`, `SIGNUPS_PER_HOUR`, `REQUESTS_PER_MINUTE` | retention and rate limits |
 | `EMAIL_API_KEY`, `EMAIL_FROM`, `EMAIL_API_URL` | email service for password reset and invitations |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | turns on "Continue with Google" |
 | `ERROR_WEBHOOK_URL`, `LOG_FORMAT` | error alerts and log format |
 
 Remove a person who asks for it:
@@ -277,7 +278,22 @@ More safety and account features:
 - **Email** (`mailer.js`): reset links and invitations are sent through an HTTP email service. Set `EMAIL_API_KEY` and `EMAIL_FROM` (and `EMAIL_API_URL` if the service is not Resend). Without them no mail is sent: invitations still show a link to copy, and password reset does not work.
 - **Shared call limit**: with a database, the calls-per-second limit of each outside service is a total across all workers, not per worker.
 
-Not built yet: sign-in with Google (needs a Google OAuth client), backups (turn on the database host's automatic backups).
+Plans and what they include (`plans.js`, enforced on the server; the web app shows an "Upgrade" mark instead of the feature):
+
+| Feature | Free | Starter | Growth | Scale |
+|---|---|---|---|---|
+| LinkedIn activity check | no | yes | yes | yes |
+| Excel and CSV download (copy always works) | no | yes | yes | yes |
+| Company size and "not wanted" filters | no | no | yes | yes |
+| Saved customer profiles | no | no | yes | yes |
+| AI reading of unusual designations | no | no | yes | yes |
+
+When a search asks for something its plan does not include, that part is left out and the search says so. Change what a plan includes with `PLAN_LIMITS`, e.g. `{"free":{"features":{"export":true}}}`. Without a database every feature is on.
+
+- **Saved customer profiles** (`profiles.js`): "Save this customer for next time" on the first step keeps the description and its settings for the whole workspace; pick it again above the description box.
+- **Continue with Google** (`google.js`): set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and register `<your site>/auth/google/callback` as the redirect address at Google. A Google address that already has an account signs in to it; a new one gets its own workspace or joins from an invitation. Not tested against Google itself yet.
+
+Not built yet: backups (turn on the database host's automatic backups).
 
 ## Several people using the site at once
 

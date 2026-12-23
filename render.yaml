@@ -73,6 +73,11 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
+      # "Continue with Google" (optional). Redirect address at Google: <site>/auth/google/callback
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
       # Where server errors are posted as JSON (an alert channel), optional.
       - key: ERROR_WEBHOOK_URL
         sync: false

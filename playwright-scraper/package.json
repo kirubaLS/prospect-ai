@@ -7,15 +7,18 @@
   "scripts": {
     "start": "node src/index.js",
     "server": "node src/server.js",
-    "test": "node test/files.test.js && node test/sources.test.js && node test/verify.test.js && node test/research.test.js && node test/fit.test.js && node test/picker.test.js && node test/brief.test.js && node test/brand.test.js && node test/ai.test.js && node test/apollo.test.js && node test/jobs.test.js && node test/websearch.test.js && node test/activity.test.js && node test/llm.test.js && node test/scrape-results.test.js",
+    "test": "node test/files.test.js && node test/sources.test.js && node test/verify.test.js && node test/research.test.js && node test/fit.test.js && node test/picker.test.js && node test/brief.test.js && node test/brand.test.js && node test/ai.test.js && node test/apollo.test.js && node test/jobs.test.js && node test/websearch.test.js && node test/activity.test.js && node test/llm.test.js && node test/gateway.test.js && node test/mailer.test.js && node test/platform.test.js && node test/scrape-results.test.js",
     "project": "node src/project.js",
     "app": "node src/app.js",
-    "install-browsers": "playwright install chromium"
+    "install-browsers": "playwright install chromium",
+    "worker": "node src/worker.js",
+    "migrate": "node -e \"require('dotenv').config();const db=require('./src/db');db.migrate().then(()=>db.close())\""
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",
     "dotenv": "^16.4.5",
     "googleapis": "^140.0.1",
+    "pg": "^8.23.1",
     "playwright": "1.49.1",
     "xlsx": "^0.18.5"
   }

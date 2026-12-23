@@ -55,6 +55,7 @@ registerSource('apollo', (env) => (env.APOLLO_API_KEY ? apolloSource(env.APOLLO_
 // The configured source: PEOPLE_SOURCE names it (default 'apollo').
 function sourceFromEnv(env = process.env) {
   const name = String(env.PEOPLE_SOURCE || 'apollo').toLowerCase();
+  if (name === 'fake') require('./fakesource'); // test-only source, loaded on request
   const factory = registry.get(name);
   if (!factory) throw new Error(`unknown PEOPLE_SOURCE "${name}" (available: ${[...registry.keys()].join(', ')})`);
   return factory(env);

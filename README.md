@@ -211,6 +211,90 @@ Replace/Delete controls draw from the same reserve (Replace = next person
 in reserve, 0 credits), and the manual activity check still works on the
 result.
 
+## Accounts, database and workers
+
+The server runs in one of two ways.
+
+| | Without `DATABASE_URL` | With `DATABASE_URL` (Postgres) |
+|---|---|---|
+| Sign-in | none (a browser token keeps people apart) | email + password, workspaces, roles, invitations |
+| Searches | in memory, lost on restart | stored; survive restarts and deploys |
+| Running | one search at a time, inside the web process | a queue; any number of web copies and workers |
+| Limits | none | plan limits per workspace, usage counted per verified person |
+
+Start it locally with a database:
+
+```bash
+cd playwright-scraper
+export DATABASE_URL=postgres://user:password@localhost:5432/prospect
+npm run app        # web server; creates the tables at first start; also runs searches
+npm run worker     # optional: separate worker(s); then set WORKER_EMBEDDED=0 for the web server
+```
+
+What is built (all in `playwright-scraper/src`):
+
+- **Database** (`db/`, `stores/`): tables for workspaces, users, sessions, invitations, searches, people, evidence, usage, lookup cache, audit log. Each search keeps its full state, so nothing is lost on restart. API keys are never stored with a search.
+- **Accounts** (`auth.js`): passwords hashed with scrypt; the session is a cookie that scripts cannot read; only a hash of it is stored. Sign-in attempts are limited per address and per IP. Every search belongs to a workspace and every query filters by it. Roles: owner, admin, member. Invitations are one-time links (the server does not send email yet; the inviter copies the link).
+- **Queue and workers** (`worker.js`, `stores/pg.js`): a search waits in the queue, one worker holds it, reports every few seconds and saves a checkpoint. If the worker dies, another continues after the last finished company. The queue is fair: the workspace with the fewest running searches goes first, and a plan sets how many may run at once.
+- **Provider gateway** (`gateway.js`): every outside call has a time limit, a cap on calls in flight, a calls-per-second limit and a breaker that pauses a failing service. Web-search and activity answers are cached and shared (`lookup_cache`).
+- **Usage and plans** (`plans.js`, `records.js`, `billing.js`): one usage row per verified person with a unique key, so a retry cannot count twice. A search is refused when the month's allowance is used up, and a running one stops when it reaches it. Limits in `plans.js` are placeholders. Payment uses hosted checkout and signed webhooks; the plan changes only from a verified webhook.
+- **Safety** (`ops.js`): audit log (sign-in, search started, export, team changes), erasure of a person on request with a do-not-store list, deletion of old searches after `RETENTION_DAYS` (180), deleting a workspace, `/readyz`, JSON logs (`LOG_FORMAT=json`), errors posted to `ERROR_WEBHOOK_URL`.
+
+Settings (environment variables):
+
+| Name | Meaning |
+|---|---|
+| `DATABASE_URL` | Postgres connection string; turns on accounts and storage |
+| `WORKER_EMBEDDED` | `0` when separate workers run (default: the web process also runs searches) |
+| `WORKER_CONCURRENCY` | searches one worker runs at once (default 2) |
+| `PLAN_LIMITS` | JSON that overrides plan limits, e.g. `{"starter":{"verifiedPerMonth":500}}` |
+| `GATEWAY_LIMITS` | JSON that overrides per-service limits, e.g. `{"search":{"perSecond":10}}` |
+| `ADMIN_TOKEN` | long random value for `/admin/erase` and `/admin/stats` (header `X-Admin-Token`) |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_GROWTH` (+ `_YEARLY`) | payments; webhook address is `/billing/webhook` |
+| `PUBLIC_URL` | the site's address, used in invitation and payment links |
+| `RETENTION_DAYS`, `SESSION_DAYS`, `SIGNUPS_PER_HOUR`, `REQUESTS_PER_MINUTE` | retention and rate limits |
+| `EMAIL_API_KEY`, `EMAIL_FROM`, `EMAIL_API_URL` | email service for password reset and invitations |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | turns on "Continue with Google" |
+| `ERROR_WEBHOOK_URL`, `LOG_FORMAT` | error alerts and log format |
+
+Remove a person who asks for it:
+
+```bash
+curl -X POST https://YOUR-SITE/admin/erase -H "X-Admin-Token: $ADMIN_TOKEN" -H "Content-Type: application/json" -d '{"profileUrl":"https://www.linkedin.com/in/the-person","reason":"asked by email"}'
+```
+
+Tests and load test:
+
+```bash
+TEST_DATABASE_URL=postgres://user:password@localhost:5432/prospect_test npm test   # the database test wipes that database; use a normal user, not a superuser
+PEOPLE_SOURCE=fake SIGNUPS_PER_HOUR=100000 REQUESTS_PER_MINUTE=10000000 WORKER_EMBEDDED=0 npm run app   # a test server with made-up data
+node scripts/loadtest.js --url http://127.0.0.1:3000 --users 1000 --companies 5 --ramp 20
+```
+
+More safety and account features:
+
+- **Row-level security**: the database itself hides other workspaces' rows (searches, people, evidence, usage, activity log) while a signed-in request is answered, even if a query forgets its filter. Use a normal database user: a superuser is not bound by it, and the server warns at start if it runs as one.
+- **Forgotten password**: "Forgot password?" on the sign-in screen sends a one-time link that works for 1 hour. After a reset every device is signed out.
+- **Email** (`mailer.js`): reset links and invitations are sent through an HTTP email service. Set `EMAIL_API_KEY` and `EMAIL_FROM` (and `EMAIL_API_URL` if the service is not Resend). Without them no mail is sent: invitations still show a link to copy, and password reset does not work.
+- **Shared call limit**: with a database, the calls-per-second limit of each outside service is a total across all workers, not per worker.
+
+Plans and what they include (`plans.js`, enforced on the server; the web app shows an "Upgrade" mark instead of the feature):
+
+| Feature | Free | Starter | Growth | Scale |
+|---|---|---|---|---|
+| LinkedIn activity check | no | yes | yes | yes |
+| Excel and CSV download (copy always works) | no | yes | yes | yes |
+| Company size and "not wanted" filters | no | no | yes | yes |
+| Saved customer profiles | no | no | yes | yes |
+| AI reading of unusual designations | no | no | yes | yes |
+
+When a search asks for something its plan does not include, that part is left out and the search says so. Change what a plan includes with `PLAN_LIMITS`, e.g. `{"free":{"features":{"export":true}}}`. Without a database every feature is on.
+
+- **Saved customer profiles** (`profiles.js`): "Save this customer for next time" on the first step keeps the description and its settings for the whole workspace; pick it again above the description box.
+- **Continue with Google** (`google.js`): set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and register `<your site>/auth/google/callback` as the redirect address at Google. A Google address that already has an account signs in to it; a new one gets its own workspace or joins from an invitation. Not tested against Google itself yet.
+
+Not built yet: backups (turn on the database host's automatic backups).
+
 ## Several people using the site at once
 
 Jobs run **one at a time** in the order they arrive. A second upload is not

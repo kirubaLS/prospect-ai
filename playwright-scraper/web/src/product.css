@@ -275,3 +275,20 @@
 @media (prefers-reduced-motion: reduce) {
   .px *, .px *::before, .px *::after { animation-duration: .001ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
 }
+
+/* ---- plan notices, saved customers ---- */
+.px-lock { margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--px-accent-soft); color: var(--px-accent); font-size: 11px; font-weight: 700; letter-spacing: .02em; }
+.px-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; padding: 10px 14px; border-radius: 12px; background: var(--px-warn-soft); color: var(--px-warn); font-size: 14px; animation: px-up .35s var(--px-ease) both; }
+.px-notice .px-link { color: inherit; white-space: nowrap; }
+.px-saved { margin: 0 0 12px; animation: px-up .35s var(--px-ease) both; }
+.px-saved small { display: block; margin-bottom: 6px; color: var(--ink-3); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.px-saved > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.px-savedchip { display: inline-flex; align-items: center; }
+.px-x { border: 0; background: none; color: var(--ink-3); cursor: pointer; font-size: 16px; line-height: 1; padding: 2px 5px; border-radius: 6px; opacity: 0; transition: opacity .15s; }
+.px-savedchip:hover .px-x, .px-x:focus-visible { opacity: 1; }
+.px-x:hover { color: var(--px-bad); }
+.px-save { display: inline-flex; align-items: center; margin-left: 16px; }
+.px-saveform { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.px-saveform input { flex: 1; min-width: 160px; height: 38px; border: 1px solid var(--line-2); border-radius: 10px; padding: 0 11px; background: var(--surface); color: var(--ink); font: inherit; outline: 0; }
+.px-saveform input:focus { border-color: var(--px-accent); box-shadow: 0 0 0 3px var(--px-accent-soft); }
+@media (max-width: 520px) { .px-save { margin-left: 0; margin-top: 8px; } .px-x { opacity: 1; } }

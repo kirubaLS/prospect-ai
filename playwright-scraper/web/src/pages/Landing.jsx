@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, createContext, useContext } from 'react';
 import { PLANS, COMPARE, FAQ, YEARLY_DISCOUNT, CONTACT_EMAIL } from '../lib/plans.js';
 import '../product.css';
 import '../landing.css';
@@ -24,7 +24,11 @@ function useReveal(dep) {
   }, [dep]);
 }
 
-export default function Landing({ onStart, theme, setTheme }) {
+// Plan limits as the server enforces them (from /config); the numbers in lib/plans.js are the fallback.
+const Limits = createContext(null);
+const perMonth = (limits, id, fallback) => { const l = limits && limits.find((x) => x.id === id); return l && l.verifiedPerMonth ? `${l.verifiedPerMonth.toLocaleString('en-US')} verified people per month` : fallback; };
+
+export default function Landing({ onStart, theme, setTheme, plans = null, signedIn = false }) {
   const [page, setPage] = useState(() => (location.hash === '#pricing' ? 'pricing' : 'home'));
   const [scrolled, setScrolled] = useState(false);
   useReveal(page);
@@ -42,10 +46,10 @@ export default function Landing({ onStart, theme, setTheme }) {
         </nav>
         <div className="lp-nav-r">
           <button className="px-btn icon" title="Light / dark" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><Icon d={I.moon} size={16} /></button>
-          <button className="px-btn primary" onClick={onStart}>Start free</button>
+          <button className="px-btn primary" onClick={onStart}>{signedIn ? 'Open the app' : 'Start free'}</button>
         </div>
       </header>
-      <main key={page} className="lp-page">{page === 'pricing' ? <Pricing onStart={onStart} /> : <Home onStart={onStart} go={go} />}</main>
+      <Limits.Provider value={plans}><main key={page} className="lp-page">{page === 'pricing' ? <Pricing onStart={onStart} /> : <Home onStart={onStart} go={go} />}</main></Limits.Provider>
       <footer className="lp-foot">
         <div><span className="px-brand"><span className="px-logo"><Icon d={I.search} size={15} /></span>Prospect Finder</span><p>The right people at the right companies, checked before you pay.</p></div>
         <nav><button onClick={() => go('home')}>Product</button><button onClick={() => go('pricing')}>Pricing</button><button onClick={onStart}>Open the app</button></nav>
@@ -149,6 +153,7 @@ function FinalCta({ onStart }) {
 // ------------------------------------------------------------------ pricing
 const money = (n) => '$' + (Number.isInteger(n) ? n : n.toFixed(0));
 function PlanCards({ onStart, yearly, compact }) {
+  const limits = useContext(Limits);
   return (
     <div className={'lp-plans' + (compact ? ' compact' : '')}>
       {PLANS.map((p, i) => {
@@ -160,7 +165,7 @@ function PlanCards({ onStart, yearly, compact }) {
             <h3>{p.name}</h3><p className="lp-plan-blurb">{p.blurb}</p>
             <div className="lp-price">{talk ? <b>Custom</b> : <><b key={price}>{money(price)}</b><span>{price ? (yearly ? 'per month, billed yearly' : 'per month') : 'forever'}</span></>}</div>
             {talk && CONTACT_EMAIL ? <a className="px-btn wide" href={'mailto:' + CONTACT_EMAIL}>{p.cta}</a> : <button className={'px-btn wide' + (p.featured ? ' primary' : '')} onClick={onStart}>{talk ? 'Start free' : p.cta}</button>}
-            <ul>{(compact ? p.points.slice(0, 3) : p.points).map((t) => <li key={t}><Icon d={I.check} size={14} />{t}</li>)}</ul>
+            <ul>{(compact ? p.points.slice(0, 3) : p.points).map((t, k) => (k === 0 ? perMonth(limits, p.id, t) : t)).map((t) => <li key={t}><Icon d={I.check} size={14} />{t}</li>)}</ul>
           </div>);
       })}
     </div>
@@ -168,6 +173,7 @@ function PlanCards({ onStart, yearly, compact }) {
 }
 
 function Pricing({ onStart }) {
+  const limits = useContext(Limits);
   const [yearly, setYearly] = useState(true);
   const [open, setOpen] = useState(0);
   return <>
@@ -185,7 +191,7 @@ function Pricing({ onStart }) {
     <section className="lp-sec">
       <h2 data-reveal>Compare plans</h2>
       <div className="lp-table-wrap" data-reveal><table className="lp-table"><thead><tr><th />{PLANS.map((p) => <th key={p.id} className={p.featured ? 'f' : ''}>{p.name}</th>)}</tr></thead>
-        <tbody>{COMPARE.map(([f, ...vals]) => <tr key={f}><td>{f}</td>{vals.map((v, i) => <td key={i} className={PLANS[i].featured ? 'f' : ''}>{v === true ? <span className="yes"><Icon d={I.check} size={14} /></span> : v === false ? <span className="no">–</span> : v}</td>)}</tr>)}</tbody></table></div>
+        <tbody>{COMPARE.map(([f, ...vals]) => <tr key={f}><td>{f}</td>{vals.map((v, i) => { if (f === 'Verified people per month') { const l = limits && limits.find((x) => x.id === PLANS[i].id); if (l && l.verifiedPerMonth) v = l.verifiedPerMonth.toLocaleString('en-US'); } return v; }).map((v, i) => <td key={i} className={PLANS[i].featured ? 'f' : ''}>{v === true ? <span className="yes"><Icon d={I.check} size={14} /></span> : v === false ? <span className="no">–</span> : v}</td>)}</tr>)}</tbody></table></div>
     </section>
 
     <section className="lp-sec narrow">

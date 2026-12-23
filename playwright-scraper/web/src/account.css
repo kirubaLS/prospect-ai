@@ -1,0 +1,59 @@
+/* Sign-in screens and the account panel. Uses the customer screen's tokens (.px). */
+.ac-page { align-items: center; justify-content: center; padding: 28px 16px; background: radial-gradient(900px 480px at 50% -10%, var(--px-accent-soft), transparent 70%), var(--bg); }
+.ac-card { width: min(420px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 30px 28px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 14px; animation: px-up .45s var(--px-ease) both; }
+.ac-brand { align-self: flex-start; margin-bottom: 4px; }
+.ac-card h1 { font-size: 24px; line-height: 1.2; margin: 0; letter-spacing: -.02em; }
+.ac-sub { margin: -8px 0 4px; color: var(--ink-2); }
+.ac-card label, .ac-field { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--ink-2); }
+.ac-card label i { font-weight: 400; font-style: normal; color: var(--ink-3); }
+.ac-card label small { font-weight: 400; color: var(--ink-3); }
+.ac-card input, .ac-panel input, .ac-panel select { height: 42px; border: 1px solid var(--line-2); border-radius: 10px; padding: 0 12px; background: var(--surface); color: var(--ink); font: inherit; font-size: 15px; outline: 0; transition: border-color .15s, box-shadow .15s; min-width: 0; }
+.ac-card input:focus, .ac-panel input:focus, .ac-panel select:focus { border-color: var(--px-accent); box-shadow: 0 0 0 3px var(--px-accent-soft); }
+.ac-card input[readonly] { background: var(--bg); color: var(--ink-2); }
+.px-btn.wide { width: 100%; }
+.ac-google { gap: 10px; }
+.ac-or { display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 12.5px; }
+.ac-or::before, .ac-or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.ac-forgot { align-self: flex-end; margin-top: -6px; font-size: 13.5px; }
+.ac-switch { margin: 0; text-align: center; color: var(--ink-2); font-size: 14px; }
+.ac-note { border-radius: 10px; padding: 10px 12px; font-size: 13.5px; background: var(--px-accent-soft); color: var(--ink); line-height: 1.45; }
+.ac-note.bad { background: var(--px-bad-soft); color: var(--px-bad); }
+.ac-note.ok { background: var(--px-ok-soft); color: var(--px-ok); }
+
+.ac-usage { gap: 9px; padding: 0 10px 0 5px; }
+.ac-usage.full { border-color: color-mix(in srgb, var(--px-bad) 45%, transparent); }
+.ac-avatar { width: 28px; height: 28px; flex: none; border-radius: 50%; display: inline-grid; place-items: center; background: var(--px-accent-soft); color: var(--px-accent); font-size: 12.5px; font-weight: 700; }
+.ac-avatar.lg { width: 44px; height: 44px; font-size: 17px; }
+.ac-meter { width: 46px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.ac-meter i { display: block; height: 100%; background: var(--px-accent); border-radius: 3px; transform-origin: left; animation: px-grow .7s var(--px-ease) both; }
+.ac-usage.full .ac-meter i { background: var(--px-bad); }
+
+.ac-panel { display: flex; flex-direction: column; gap: 20px; }
+.ac-close { position: absolute; top: 16px; right: 16px; }
+.ac-who { display: flex; align-items: center; gap: 12px; padding-right: 44px; }
+.ac-who div, .ac-plan div, .ac-planrow div, .ac-team li div { display: flex; flex-direction: column; min-width: 0; }
+.ac-who span:not(.ac-avatar), .ac-plan div span, .ac-planrow div span, .ac-team li div span { color: var(--ink-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-sec { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 18px; }
+.ac-sec h3 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--ink-3); }
+.ac-plan { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ac-plan b { font-size: 19px; letter-spacing: -.01em; }
+.ac-bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.ac-bar i { display: block; height: 100%; border-radius: 4px; background: var(--px-accent); transform-origin: left; animation: px-grow .8s var(--px-ease) both; }
+.ac-bar i.warn { background: var(--px-warn); } .ac-bar i.full { background: var(--px-bad); }
+.ac-small { margin: 0; font-size: 13.5px; color: var(--ink-2); }
+.ac-small b { color: var(--ink); }
+.ac-plans { display: flex; flex-direction: column; gap: 8px; }
+.ac-planrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.ac-soon { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
+.ac-team { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.ac-team li { display: flex; align-items: center; gap: 10px; padding: 7px 0; }
+.ac-team li div { flex: 1; }
+.ac-team li.pending { opacity: .75; }
+.ac-team select { height: 32px; font-size: 13px; padding: 0 6px; }
+.px-link.bad { color: var(--px-bad); }
+.ac-invite { display: flex; gap: 8px; }
+.ac-invite input { flex: 1; } .ac-invite select { width: 104px; }
+.ac-link { display: flex; gap: 8px; margin-top: 8px; }
+.ac-link input { flex: 1; height: 38px; font-size: 13px; }
+.ac-foot { margin-top: auto; padding-top: 6px; display: flex; justify-content: flex-end; }
+@media (max-width: 520px) { .ac-card { padding: 24px 18px; } .ac-invite { flex-wrap: wrap; } .ac-invite input { flex-basis: 100%; } .ac-invite select { flex: 1; } .ac-meter { display: none; } .ac-usage { padding: 0 4px; gap: 0; } .px-top .px-top-r { gap: 6px; } .px-top .px-brand { font-size: 15px; min-width: 0; flex-shrink: 1; overflow: hidden; white-space: nowrap; } .px-top .px-top-r { flex: none; } }

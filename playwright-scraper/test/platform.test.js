@@ -239,6 +239,57 @@ async function start(store, ws, n, tag) {
   assert.strictEqual((await db.asWorkspace(b.workspaceId, () => db.query('select id from customer_profiles'))).rowCount, 0);
   await profiles.remove(ctxA, p1.id);
 
+  // ---- client projects, API keys, webhook, operator figures ----
+  const integrations = require('../src/integrations');
+  const admin = require('../src/admin');
+  const cl = await integrations.addClient(ctxA, 'Client One');
+  await assert.rejects(() => integrations.addClient(ctxA, 'Client One'), /already exists/);
+  assert.strictEqual(await integrations.clientOf(ctxB, cl.id), null, 'another workspace cannot use the client project');
+  assert.strictEqual((await integrations.clients(ctxB)).length, 0);
+  await db.query("update searches set state = jsonb_set(state, '{client}', $2::jsonb) where id = $1", [id1, JSON.stringify({ id: cl.id, name: cl.name })]);
+  assert.strictEqual((await store.open(id1)).client.name, 'Client One');
+  await integrations.removeClient(ctxA, cl.id);
+  assert.strictEqual((await store.open(id1)).client, undefined, 'deleting a client project keeps the search');
+
+  const k1 = await integrations.createKey(ctxA, 'CRM sync');
+  assert.ok(k1.key.startsWith('pf_live_') && !JSON.stringify(await integrations.keys(ctxA)).includes(k1.key), 'the key is shown once only');
+  assert.ok(!(await db.one('select 1 as x from api_keys where key_hash = $1', [k1.key])), 'only a hash is stored');
+  const kc = await integrations.contextOfKey(k1.key);
+  assert.ok(kc.workspaceId === a.workspaceId && kc.role === 'member');
+  assert.strictEqual(await integrations.contextOfKey(k1.key + 'x'), null);
+  assert.strictEqual(await integrations.contextOfKey('pf_live_guess'), null);
+  await assert.rejects(() => integrations.revokeKey(ctxB, k1.id), /no such key/);
+  await integrations.revokeKey(ctxA, k1.id);
+  assert.strictEqual(await integrations.contextOfKey(k1.key), null, 'a revoked key stops working');
+
+  const pub = async () => [{ address: '93.184.216.34' }];
+  for (const bad of ['http://example.com/h', 'https://127.0.0.1/h', 'https://10.1.2.3/h', 'https://169.254.169.254/latest', 'https://[::1]/h', 'https://user:pw@example.com/h', 'not a url']) await assert.rejects(() => integrations.checkWebhookUrl(bad, { lookup: pub }), (e) => e.status === 400, bad);
+  await assert.rejects(() => integrations.checkWebhookUrl('https://internal.example/h', { lookup: async () => [{ address: '192.168.1.5' }] }), /private network/);
+  const hook = await integrations.setWebhook(ctxA, 'https://hooks.example.com/pf', { lookup: pub });
+  assert.ok(hook.secret.startsWith('whsec_'));
+  let sent = null;
+  const jf = await store.open(id1);
+  const res1 = await integrations.searchFinished(jf, { lookup: pub, fetchImpl: async (u, init) => { sent = { u, init }; return new Response('ok', { status: 200 }); } });
+  assert.strictEqual(res1.webhook, 200);
+  const payload = JSON.parse(sent.init.body);
+  assert.ok(payload.event === 'search.finished' && payload.search.id === id1 && payload.search.people === 6);
+  const [, t, v1] = sent.init.headers['X-PF-Signature'].match(/^t=(\d+),v1=([0-9a-f]+)$/);
+  assert.strictEqual(v1, crypto.createHmac('sha256', hook.secret).update(`${t}.${sent.init.body}`).digest('hex'), 'the message is signed with the workspace secret');
+  assert.ok(!/apollo/i.test(sent.init.body) && sent.init.redirect === 'manual');
+  const res2 = await integrations.searchFinished(jf, { lookup: async () => [{ address: '10.0.0.8' }], fetchImpl: async () => { throw new Error('must not be called'); } });
+  assert.ok(/private network/.test(res2.webhook), 'an address that now points inside is not called');
+  assert.strictEqual((await integrations.searchFinished(jf, { lookup: pub, fetchImpl: async () => { throw new Error('down'); } })).webhook, 'failed: down');
+  await integrations.setWebhook(ctxA, '');
+
+  const ov = await admin.overview();
+  assert.ok(ov.workspaces >= 2 && ov.users >= 2 && ov.searches >= 1 && ov.byPlan);
+  const found = await admin.workspaces({ q: 'b@y.io' });
+  assert.ok(found.length === 1 && found[0].id === b.workspaceId && found[0].owner === 'b@y.io');
+  await assert.rejects(() => admin.setPlan(b.workspaceId, 'platinum'), /unknown plan/);
+  await admin.setPlan(b.workspaceId, 'scale');
+  assert.strictEqual((await auth.sessionOf(b.token)).plan, 'scale');
+  await admin.setPlan(b.workspaceId, 'free');
+
   // ---- billing: only a signed, fresh event changes the plan, and only once ----
   const sign = (body, t = Math.floor(Date.now() / 1000), secret = 'whsec_placeholder') => `t=${t},v1=${crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}`;
   const event = (id, type, status = 'active') => JSON.stringify({ id, type, data: { object: { id: 'sub_1', customer: 'cus_1', status, metadata: { workspace_id: b.workspaceId }, items: { data: [{ price: { id: 'price_starter_test' } }] }, current_period_end: Math.floor(Date.now() / 1000) + 86400 } } });

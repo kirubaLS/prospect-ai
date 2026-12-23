@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, account } from './lib/api.js';
 import Auth from './pages/Auth.jsx';
+import Admin from './pages/Admin.jsx';
 import Composer from './pages/Composer.jsx';
 import Run from './pages/Run.jsx';
 import Wizard from './pages/Wizard.jsx';
@@ -85,6 +86,7 @@ export default function App() {
     if (me) return null; // joining (see the effect above)
     return <Auth google={config.google} inviteToken={inviteToken} onHome={() => { history.replaceState(null, '', location.pathname); setUi('landing'); }} onDone={() => { history.replaceState(null, '', location.pathname); setUi('product'); loadMe(); }} />;
   }
+  if (new URLSearchParams(location.search).has('admin')) return <Admin />;
   if (resetToken && config && config.accounts && !me) return <Auth resetToken={resetToken} onHome={() => { history.replaceState(null, '', location.pathname); setUi('landing'); }} onDone={() => { setUi('product'); loadMe(); }} />;
   if (ui === 'landing') return <Landing plans={config && config.plans} signedIn={!!me} theme={theme} setTheme={setTheme} onStart={() => { history.replaceState(null, '', location.pathname); setUi('product'); window.scrollTo({ top: 0 }); }} />;
   if (!config || me === undefined) return null;

@@ -331,6 +331,7 @@ function publicJob(j, ahead = null) {
   return {
     id: j.id,
     project: j.project || null,
+    client: j.client || null,
     ahead: j.taskStatus === 'queued' ? ahead : null,
     activity: j.activity ? { status: j.activity.status, progress: j.activity.progress, error: j.activity.error || null, startedAt: j.activity.startedAt, finishedAt: j.activity.finishedAt } : null,
     auto: j.auto ? { round: j.auto.round, stage: j.auto.stage, short: Object.values(j.auto.companies).filter((c) => c.state === 'short').length, filled: Object.values(j.auto.companies).filter((c) => c.state === 'filled').length, reserve: j.reserveLeft != null && j._light ? j.reserveLeft : Object.values(j.pools || {}).reduce((a, p) => a + p.length, 0) } : null,

@@ -48,6 +48,12 @@ const I = {
 
 export default function Product({ info, presets, jobs, currentId, setCurrentId, refresh, busyInfo, theme, setTheme, onTeamView, onHome, account }) {
   const [panel, setPanel] = useState(false);
+  // client projects (folders for searches); filter for the Searches menu
+  const [clients, setClients] = useState([]);
+  const [clientFilter, setClientFilter] = useState('');
+  const loadClients = () => { if (account && (account.me.features || {}).clients) accountApi.clients().then((d) => setClients(d.clients)).catch(() => {}); else setClients([]); };
+  useEffect(loadClients, [account && account.me.workspace.id, account && (account.me.features || {}).clients]); // eslint-disable-line
+  const shownJobs = clientFilter ? jobs.filter((j) => j.client && j.client.id === clientFilter) : jobs;
   // what the plan includes; without accounts everything is on
   const features = account ? account.me.features || {} : { activityCheck: true, export: true, filters: true, savedProfiles: true, aiTitles: true };
   const job = jobs.find((j) => j.id === currentId) || null;
@@ -67,9 +73,11 @@ export default function Product({ info, presets, jobs, currentId, setCurrentId, 
           {jobs.length > 0 && (
             <div className="px-menu" onClick={(e) => e.stopPropagation()}>
               <button className="px-btn ghost" onClick={() => setMenu((m) => !m)}><Icon d={I.clock} /><span className="px-lbl">Searches</span><span className="px-count">{jobs.length}</span></button>
-              {menu && <div className="px-pop">{jobs.map((j, i) => (
+              {menu && <div className="px-pop">{clients.length > 0 && <select className="px-pop-filter" value={clientFilter} onChange={(e) => setClientFilter(e.target.value)} aria-label="Client project"><option value="">All client projects</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
+                {shownJobs.length === 0 && <p className="px-pop-empty">No searches for this client yet.</p>}
+                {shownJobs.map((j, i) => (
                 <button key={j.id} className={'px-pop-i' + (j.id === currentId && screen === 'run' ? ' on' : '')} style={stagger(i)} onClick={() => { setMenu(false); open(j.id); }}>
-                  <span><b>{j.label}</b><small>{j.progress.prospects} people · {new Date(j.startedAt || j.queuedAt).toLocaleDateString()}</small></span>
+                  <span><b>{j.label}</b><small>{j.client ? j.client.name + ' · ' : ''}{j.progress.prospects} people · {new Date(j.startedAt || j.queuedAt).toLocaleDateString()}</small></span>
                   <StatusDot job={j} />
                 </button>))}</div>}
             </div>)}
@@ -80,8 +88,8 @@ export default function Product({ info, presets, jobs, currentId, setCurrentId, 
 
       <main className="px-main">
         {screen === 'new' || !job
-          ? <NewSearch key="new" info={info} presets={presets} busyInfo={busyInfo} onStarted={(j) => { refresh(); open(j.id); }} signedIn={!!account} features={features} onUpgrade={() => setPanel(true)} />
-          : <RunView key={job.id} job={job} refresh={refresh} features={features} onUpgrade={() => setPanel(true)} />}
+          ? <NewSearch key="new" info={info} presets={presets} busyInfo={busyInfo} onStarted={(j) => { refresh(); open(j.id); }} signedIn={!!account} features={features} onUpgrade={() => setPanel(true)} clients={clients} reloadClients={loadClients} />
+          : <RunView key={job.id} job={job} refresh={refresh} features={features} onUpgrade={() => setPanel(true)} clients={clients} />}
       </main>
       {account && panel && <AccountPanel me={account.me} plans={account.plans} onClose={() => setPanel(false)} onChanged={(all) => account.reloadMe(all)} onSignedOut={account.onSignedOut} />}
       <footer className="px-foot">{onHome && <><button className="px-link" onClick={onHome}>Home and pricing</button> · </>}<button className="px-link" onClick={onTeamView}>Team view</button></footer>
@@ -98,8 +106,16 @@ function StatusDot({ job }) {
 // ------------------------------------------------------------------ new search
 const STEPS = ['Your customer', 'Companies', 'Review'];
 
-function NewSearch({ info, presets, busyInfo, onStarted, signedIn, features = {}, onUpgrade }) {
+function NewSearch({ info, presets, busyInfo, onStarted, signedIn, features = {}, onUpgrade, clients = [], reloadClients }) {
   const toast = useToast();
+  const [clientId, setClientId] = useState(() => { try { return localStorage.getItem('form.client') || ''; } catch { return ''; } });
+  const [newClient, setNewClient] = useState(null); // null = closed, string = the name being typed
+  async function addClient(e) {
+    e.preventDefault();
+    try { const c = await accountApi.addClient(newClient); reloadClients(); setClientId(c.id); setNewClient(null); } catch (err) { toast(err.message, 'err'); }
+  }
+  useEffect(() => { try { localStorage.setItem('form.client', clientId); } catch {} }, [clientId]);
+  const client = clients.find((c) => c.id === clientId) || null;
   // saved customer profiles of this workspace (signed-in only)
   const [saved, setSaved] = useState([]);
   const [saveName, setSaveName] = useState(null); // null = closed, string = the name being typed
@@ -160,7 +176,7 @@ function NewSearch({ info, presets, busyInfo, onStarted, signedIn, features = {}
       const who = mode === 'saved' ? preset.name : (profile.understood.find((u) => u.label === 'Who') || {}).value || 'Search';
       const label = `${String(who).split(':')[0].slice(0, 40)} · ${n === 'file' ? upload.name : n + (n === 1 ? ' company' : ' companies')}`;
       const keep = Math.max(1, Math.min(10, parseInt(spec.count, 10) || 3));
-      const base = { filename: upload.name, label, resolve: canLinks ? 'search' : 'none', auto: canActivity && canLinks ? '1' : '0', pool: String(Math.max(keep + 3, 7)), count: String(keep), ...(spec.size.trim() ? { size: spec.size.trim() } : {}), ...(spec.exclude.trim() ? { exclude: spec.exclude.trim() } : {}) };
+      const base = { ...(client ? { client: client.id } : {}), filename: upload.name, label, resolve: canLinks ? 'search' : 'none', auto: canActivity && canLinks ? '1' : '0', pool: String(Math.max(keep + 3, 7)), count: String(keep), ...(spec.size.trim() ? { size: spec.size.trim() } : {}), ...(spec.exclude.trim() ? { exclude: spec.exclude.trim() } : {}) };
       const params = mode === 'saved'
         ? { ...base, preset: preset.slug, geography: spec.geography, icp: spec.icp }
         : { ...base, geography: spec.geography, icp: spec.icp, activity: canActivity && canLinks ? '1' : '0', scheme: 'standard' };
@@ -275,6 +291,12 @@ function NewSearch({ info, presets, busyInfo, onStarted, signedIn, features = {}
               ['People per company', String(spec.count), 1]
             ].map(([k, v, s], i) => <button key={k} className="px-review-row" style={stagger(i)} onClick={() => go(s)}><small>{k}</small><b>{v}</b><span>Change</span></button>)}
           </div>
+          {signedIn && features.clients && <div className="px-clientpick">
+            <label htmlFor="px-client">Client project <i>(optional)</i></label>
+            {newClient == null
+              ? <div><select id="px-client" value={client ? client.id : ''} onChange={(e) => (e.target.value === '+' ? setNewClient('') : setClientId(e.target.value))}><option value="">No client project</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}<option value="+">+ New client project…</option></select></div>
+              : <form onSubmit={addClient}><input value={newClient} onChange={(e) => setNewClient(e.target.value)} placeholder="Client name" maxLength={80} required autoFocus aria-label="Client name" /><button className="px-btn primary">Add</button><button type="button" className="px-btn ghost" onClick={() => setNewClient(null)}>Cancel</button></form>}
+          </div>}
           <div className="px-plan">
             {[['Find the people', 'Match designations and seniority to your customer profile.', true], ['Find their LinkedIn', 'Confirm name, designation and employer on LinkedIn.', canLinks], ['Check activity', 'Keep people who are active on LinkedIn.', canActivity && canLinks]].map(([t, d, on], i) => (
               <div key={t} className={'px-plan-i' + (on ? '' : ' off')} style={stagger(i)}><span>{i + 1}</span><div><b>{t}</b><small>{on ? d : 'Not set up on this server, so this step is skipped.'}</small></div></div>))}
@@ -306,7 +328,7 @@ const SORTS = [['fit', 'Best fit'], ['company', 'Company'], ['activity', 'Most a
 const actRank = (r) => ({ high: 0, medium: 1, low: 2 }[String(r.activity || '').toLowerCase()] ?? 3);
 const vRank = (r) => { const i = VERIFY.indexOf(r.verification); return i < 0 ? 9 : i; };
 
-function RunView({ job, refresh, features = {}, onUpgrade }) {
+function RunView({ job, refresh, features = {}, onUpgrade, clients = [] }) {
   const run = useRun(job, refresh);
   const toast = useToast(); const confirm = useConfirm();
   const { rows, loading, people, companies, live } = run;
@@ -356,6 +378,7 @@ function RunView({ job, refresh, features = {}, onUpgrade }) {
         </div>
       </div>
 
+      {features.clients && clients.length > 0 && <div className="px-clientrow"><label htmlFor="px-moveclient">Client project</label><select id="px-moveclient" value={job.client ? job.client.id : ''} disabled={live} onChange={async (e) => { try { await accountApi.setJobClient(job.id, e.target.value || null); refresh(); } catch (err) { toast(err.message, 'err'); } }}><option value="">None</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>}
       {job.notice && <div className="px-notice" role="status"><span>{job.notice}</span>{onUpgrade && <button className="px-link" onClick={onUpgrade}>See plans</button>}</div>}
       <Progress job={job} />
 

@@ -87,10 +87,40 @@ export default function AccountPanel({ me, plans, onClose, onChanged, onSignedOu
           {link && <div className="ac-note">{link.emailed ? <><b>Invitation sent to {link.email}.</b> You can also pass on this link.</> : <b>Send this link to {link.email}.</b>} It works once, for {link.expiresInDays} days.<div className="ac-link"><input readOnly value={link.link} onFocus={(e) => e.target.select()} /><button className="px-btn" onClick={() => navigator.clipboard.writeText(link.link).then(() => setMsg({ ok: true, text: 'Link copied.' }))}>Copy</button></div></div>}
         </section>
 
+        {manage && <ApiAccess run={run} busy={busy} />}
+
         {msg && <div className={'ac-note ' + (msg.ok ? 'ok' : 'bad')} role="status">{msg.text}</div>}
         <div className="ac-foot"><button className="px-btn" onClick={signOut}>Sign out</button></div>
       </aside>
     </div>,
     document.querySelector('.px') || document.body
+  );
+}
+
+// API keys and the "search finished" webhook, for owners and admins.
+function ApiAccess({ run, busy }) {
+  const [d, setD] = useState(null);
+  const [name, setName] = useState('');
+  const [fresh, setFresh] = useState(null); // the key just created: shown once
+  const [url, setUrl] = useState('');
+  const load = () => account.apiAccess().then((x) => { setD(x); setUrl(x.webhook.url || ''); }).catch(() => {});
+  useEffect(() => { load(); }, []);
+  if (!d) return null;
+  if (!d.available) return <section className="ac-sec"><h3>API access</h3><p className="ac-small">Connect your own software with API keys and get a message when a search finishes. Part of the {d.plan} plan.</p></section>;
+  return (
+    <section className="ac-sec">
+      <h3>API access</h3>
+      <p className="ac-small">Other software sends the key in the <code>Authorization: Bearer</code> header. A key can start searches and read results of this workspace.</p>
+      {d.keys.length > 0 && <ul className="ac-team">{d.keys.map((k) => <li key={k.id}><div><b>{k.name}</b><span><code>{k.hint}</code> · {k.last_used_at ? 'last used ' + new Date(k.last_used_at).toLocaleDateString() : 'never used'}</span></div><button className="px-link bad" onClick={() => run('rk', () => account.revokeKey(k.id)).then(load)}>Revoke</button></li>)}</ul>}
+      <form className="ac-invite" onSubmit={async (e) => { e.preventDefault(); const k = await run('ck', () => account.createKey(name)); if (k) { setFresh(k); setName(''); load(); } }}>
+        <input placeholder="Key name, e.g. CRM sync" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} aria-label="Key name" /><button className="px-btn" disabled={busy === 'ck'}>Create key</button>
+      </form>
+      {fresh && <div className="ac-note"><b>Copy this key now.</b> It is not shown again.<div className="ac-link"><input readOnly value={fresh.key} onFocus={(e) => e.target.select()} aria-label="New API key" /><button className="px-btn" onClick={() => navigator.clipboard.writeText(fresh.key)}>Copy</button></div></div>}
+      <form className="ac-webhook" onSubmit={async (e) => { e.preventDefault(); const w = await run('wh', () => account.setWebhook(url), url.trim() ? 'Webhook saved.' : 'Webhook removed.'); if (w) load(); }}>
+        <label>Tell my software when a search finishes<input type="url" placeholder="https://example.com/prospect-finder-hook" value={url} onChange={(e) => setUrl(e.target.value)} /></label>
+        <button className="px-btn" disabled={busy === 'wh'}>Save</button>
+      </form>
+      {d.webhook.url && <p className="ac-small">Each message is signed. Check the <code>X-PF-Signature</code> header with this secret: <code className="ac-secret">{d.webhook.secret}</code></p>}
+    </section>
   );
 }

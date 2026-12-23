@@ -10,6 +10,7 @@ const logger = require('./logger');
 const db = require('./db');
 const engine = require('./engine');
 const records = require('./records');
+const integrations = require('./integrations');
 const { planOf, concurrencyCaps } = require('./plans');
 
 const HEARTBEAT_MS = parseInt(process.env.WORKER_HEARTBEAT_MS || '10000', 10);
@@ -64,7 +65,7 @@ function startWorker({ store, concurrency = parseInt(process.env.WORKER_CONCURRE
         return;
       }
       await settle(job);
-      if (job.task && job.task.type === 'run') await store.dropUpload(job);
+      if (job.task && job.task.type === 'run') { await store.dropUpload(job); integrations.searchFinished(job).catch(() => {}); } // tell the customer (webhook, email); never blocks the queue
       await store.release(job, id);
     } catch (err) {
       logger.error(`Job ${job.id}: worker error: ${err.message}`);

@@ -46,6 +46,14 @@ export const account = {
   profiles: () => call('/profiles'),
   saveProfile: (name, brief, spec) => call('/profiles', json('POST', { name, brief, spec })),
   deleteProfile: (id) => call('/profiles/' + id, { method: 'DELETE' }),
+  clients: () => call('/clients'),
+  addClient: (name) => call('/clients', json('POST', { name })),
+  deleteClient: (id) => call('/clients/' + id, { method: 'DELETE' }),
+  setJobClient: (jobId, client) => call(`/jobs/${jobId}/client`, json('POST', { client })),
+  apiAccess: () => call('/workspace/api-keys'),
+  createKey: (name) => call('/workspace/api-keys', json('POST', { name })),
+  revokeKey: (id) => call('/workspace/api-keys/' + id, { method: 'DELETE' }),
+  setWebhook: (url) => call('/workspace/webhook', json('POST', { url })),
   checkout: (plan, period) => call('/billing/checkout', json('POST', { plan, period })),
   portal: () => call('/billing/portal', json('POST'))
 };
@@ -68,3 +76,18 @@ export const api = {
 };
 
 export const companyKey = (r) => `${r.company}|${r.companyWebsite || ''}|${r.companyUrl || ''}`;
+
+// For the people who run the service: every call carries the admin token typed on the operator screen.
+const adminCall = (token) => async (url, method = 'GET', body) => {
+  const r = await fetch(url, { method, headers: { 'X-Admin-Token': token, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(data.error || `${r.status}`); e.status = r.status; throw e; }
+  return data;
+};
+export const operator = (token) => { const c = adminCall(token); return {
+  overview: () => c('/admin/overview'),
+  stats: () => c('/admin/stats'),
+  workspaces: (q) => c('/admin/workspaces?q=' + encodeURIComponent(q || '')),
+  setPlan: (id, plan) => c(`/admin/workspaces/${id}/plan`, 'POST', { plan }),
+  erase: (profileUrl, reason) => c('/admin/erase', 'POST', { profileUrl, reason })
+}; };

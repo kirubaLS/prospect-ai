@@ -7,14 +7,17 @@
 //   filters        company size and "not wanted" filters
 //   savedProfiles  saved customer profiles
 //   aiTitles       AI reading of unusual designations
-const BASIC = { activityCheck: false, export: false, filters: false, savedProfiles: false, aiTitles: false };
+//   clients        client projects (folders for searches)
+//   api            API keys and the "search finished" webhook
+const BASIC = { activityCheck: false, export: false, filters: false, savedProfiles: false, aiTitles: false, clients: false, api: false };
 const MID = { ...BASIC, activityCheck: true, export: true };
-const FULL = { activityCheck: true, export: true, filters: true, savedProfiles: true, aiTitles: true };
+const FULL = { ...BASIC, activityCheck: true, export: true, filters: true, savedProfiles: true, aiTitles: true };
+const ALL = { ...FULL, clients: true, api: true };
 const DEFAULTS = {
   free: { name: 'Free', verifiedPerMonth: 25, concurrentSearches: 1, maxCompaniesPerSearch: 25, features: BASIC },
   starter: { name: 'Starter', verifiedPerMonth: 300, concurrentSearches: 2, maxCompaniesPerSearch: 200, features: MID },
   growth: { name: 'Growth', verifiedPerMonth: 1200, concurrentSearches: 5, maxCompaniesPerSearch: 500, features: FULL },
-  scale: { name: 'Scale', verifiedPerMonth: null, concurrentSearches: 10, maxCompaniesPerSearch: 2000, features: FULL } // null = no monthly limit
+  scale: { name: 'Scale', verifiedPerMonth: null, concurrentSearches: 10, maxCompaniesPerSearch: 2000, features: ALL } // null = no monthly limit
 };
 // The lowest plan that has a feature, for "part of the X plan" messages.
 function planWith(feature) {
@@ -33,4 +36,4 @@ const PLANS = load();
 const planOf = (id) => PLANS[id] || PLANS.free;
 const concurrencyCaps = () => Object.fromEntries(Object.entries(PLANS).map(([k, v]) => [k, v.concurrentSearches]));
 
-module.exports = { PLANS, planOf, planWith, concurrencyCaps, load, FULL };
+module.exports = { PLANS, planOf, planWith, concurrencyCaps, load, FULL, ALL };

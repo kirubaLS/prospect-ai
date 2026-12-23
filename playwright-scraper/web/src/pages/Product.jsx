@@ -116,6 +116,8 @@ function NewSearch({ info, presets, busyInfo, onStarted, signedIn, features = {}
   }
   useEffect(() => { try { localStorage.setItem('form.client', clientId); } catch {} }, [clientId]);
   const client = clients.find((c) => c.id === clientId) || null;
+  const [fresh, setFresh] = useState(() => { try { return localStorage.getItem('form.fresh') !== '0'; } catch { return true; } }); // skip people from earlier searches
+  useEffect(() => { try { localStorage.setItem('form.fresh', fresh ? '1' : '0'); } catch {} }, [fresh]);
   // saved customer profiles of this workspace (signed-in only)
   const [saved, setSaved] = useState([]);
   const [saveName, setSaveName] = useState(null); // null = closed, string = the name being typed
@@ -176,7 +178,7 @@ function NewSearch({ info, presets, busyInfo, onStarted, signedIn, features = {}
       const who = mode === 'saved' ? preset.name : (profile.understood.find((u) => u.label === 'Who') || {}).value || 'Search';
       const label = `${String(who).split(':')[0].slice(0, 40)} · ${n === 'file' ? upload.name : n + (n === 1 ? ' company' : ' companies')}`;
       const keep = Math.max(1, Math.min(10, parseInt(spec.count, 10) || 3));
-      const base = { ...(client ? { client: client.id } : {}), filename: upload.name, label, resolve: canLinks ? 'search' : 'none', auto: canActivity && canLinks ? '1' : '0', pool: String(Math.max(keep + 3, 7)), count: String(keep), ...(spec.size.trim() ? { size: spec.size.trim() } : {}), ...(spec.exclude.trim() ? { exclude: spec.exclude.trim() } : {}) };
+      const base = { ...(client ? { client: client.id } : {}), ...(signedIn && !fresh ? { fresh: '0' } : {}), filename: upload.name, label, resolve: canLinks ? 'search' : 'none', auto: canActivity && canLinks ? '1' : '0', pool: String(Math.max(keep + 3, 7)), count: String(keep), ...(spec.size.trim() ? { size: spec.size.trim() } : {}), ...(spec.exclude.trim() ? { exclude: spec.exclude.trim() } : {}) };
       const params = mode === 'saved'
         ? { ...base, preset: preset.slug, geography: spec.geography, icp: spec.icp }
         : { ...base, geography: spec.geography, icp: spec.icp, activity: canActivity && canLinks ? '1' : '0', scheme: 'standard' };
@@ -291,6 +293,7 @@ function NewSearch({ info, presets, busyInfo, onStarted, signedIn, features = {}
               ['People per company', String(spec.count), 1]
             ].map(([k, v, s], i) => <button key={k} className="px-review-row" style={stagger(i)} onClick={() => go(s)}><small>{k}</small><b>{v}</b><span>Change</span></button>)}
           </div>
+          {signedIn && <label className="px-check"><input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} /><span><b>Only new people</b><small>Skip people your workspace already got in earlier searches. People and companies on your do-not-contact list are always skipped.</small></span></label>}
           {signedIn && features.clients && <div className="px-clientpick">
             <label htmlFor="px-client">Client project <i>(optional)</i></label>
             {newClient == null
@@ -379,6 +382,7 @@ function RunView({ job, refresh, features = {}, onUpgrade, clients = [] }) {
       </div>
 
       {features.clients && clients.length > 0 && <div className="px-clientrow"><label htmlFor="px-moveclient">Client project</label><select id="px-moveclient" value={job.client ? job.client.id : ''} disabled={live} onChange={async (e) => { try { await accountApi.setJobClient(job.id, e.target.value || null); refresh(); } catch (err) { toast(err.message, 'err'); } }}><option value="">None</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>}
+      {job.progress.alreadyHad > 0 && <p className="px-skipnote">{job.progress.alreadyHad} {job.progress.alreadyHad === 1 ? 'person was' : 'people were'} left out because you already have them or they are on your do-not-contact list.</p>}
       {job.notice && <div className="px-notice" role="status"><span>{job.notice}</span>{onUpgrade && <button className="px-link" onClick={onUpgrade}>See plans</button>}</div>}
       <Progress job={job} />
 

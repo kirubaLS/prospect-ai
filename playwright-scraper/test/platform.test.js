@@ -290,6 +290,41 @@ async function start(store, ws, n, tag) {
   assert.strictEqual((await auth.sessionOf(b.token)).plan, 'scale');
   await admin.setPlan(b.workspaceId, 'free');
 
+  // ---- do-not-contact list, people already delivered, removal requests ----
+  const exclusions = require('../src/exclusions');
+  assert.strictEqual(exclusions.profileKey('https://www.LinkedIn.com/in/Jane-Doe/?x=1'), 'jane-doe');
+  assert.strictEqual(exclusions.domainKey('https://www.Acme.com/about'), 'acme.com');
+  assert.strictEqual(exclusions.domainKey('just words'), null);
+  const ex1 = await exclusions.add(ctxA, 'https://linkedin.com/in/jane-doe\nacme.com, https://www.bolt.io/x\nnot an address\nlinkedin.com/in/Jane-Doe/');
+  assert.deepStrictEqual([ex1.added, ex1.unread, ex1.people, ex1.companies], [3, 1, 1, 2]);
+  assert.strictEqual((await exclusions.add(ctxA, 'acme.com')).added, 0, 'the same entry is stored once');
+  assert.strictEqual((await exclusions.summary(ctxB)).companies, 0, 'the list belongs to one workspace');
+  await assert.rejects(() => exclusions.add(ctxA, 'hello'), /nothing to add/);
+  const known = (await db.query('select distinct profile_url from people where workspace_id = $1 and profile_url is not null', [a.workspaceId])).rows.map((r) => exclusions.profileKey(r.profile_url)).filter(Boolean);
+  const sk = await exclusions.loadFor({ id: 'another-search', workspaceId: a.workspaceId, params: { skipKnown: true } });
+  assert.ok(sk.profiles.has('jane-doe') && sk.domains.has('bolt.io') && sk.known.size === new Set(known).size);
+  assert.strictEqual((await exclusions.loadFor({ id: 'another-search', workspaceId: a.workspaceId, params: {} })).known.size, 0, 'earlier people are skipped only when asked');
+  assert.strictEqual((await exclusions.loadFor({ id: 'x', workspaceId: b.workspaceId, params: { skipKnown: true } })).profiles.size, 0);
+  const fp = exclusions.filterPeople(sk, [{ profileUrl: 'https://www.linkedin.com/in/jane-doe' }, { profileUrl: 'https://www.linkedin.com/in/new-person' }, { profileUrl: '' }]);
+  assert.deepStrictEqual([fp.keep.length, fp.dropped], [2, 1]);
+  assert.ok(exclusions.companyBlocked(sk, 'https://www.acme.com') && !exclusions.companyBlocked(sk, 'other.com'));
+  assert.strictEqual(await exclusions.clear(ctxA), 3);
+
+  await assert.rejects(() => ops.requestRemoval({ profileUrl: 'https://example.com/me' }), (e) => e.status === 400);
+  await assert.rejects(() => ops.requestRemoval({ profileUrl: 'https://www.linkedin.com/in/someone', email: 'nope' }), (e) => e.status === 400);
+  await ops.requestRemoval({ profileUrl: 'https://www.linkedin.com/in/Some-One/', email: 'p@x.io', note: 'please remove me' }, '1.2.3.4');
+  await ops.requestRemoval({ profileUrl: 'https://linkedin.com/in/some-one' });
+  await ops.requestRemoval({ profileUrl: 'https://www.linkedin.com/in/other-one' });
+  const reqs = await ops.removalRequests();
+  assert.strictEqual(reqs.length, 2, 'the same open request is kept once');
+  assert.strictEqual((await require('../src/admin').overview()).removal_requests, 2);
+  const done1 = await ops.handleRemoval(reqs[0].id, 'remove');
+  assert.strictEqual(done1.status, 'removed');
+  assert.ok(await db.one('select 1 as x from suppressions limit 1'), 'a removed person goes on the never-store list');
+  assert.strictEqual((await ops.handleRemoval(reqs[1].id, 'dismiss')).status, 'dismissed');
+  await assert.rejects(() => ops.handleRemoval(reqs[0].id, 'remove'), /no such open request/);
+  assert.strictEqual((await ops.removalRequests()).length, 0);
+
   // ---- billing: only a signed, fresh event changes the plan, and only once ----
   const sign = (body, t = Math.floor(Date.now() / 1000), secret = 'whsec_placeholder') => `t=${t},v1=${crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}`;
   const event = (id, type, status = 'active') => JSON.stringify({ id, type, data: { object: { id: 'sub_1', customer: 'cus_1', status, metadata: { workspace_id: b.workspaceId }, items: { data: [{ price: { id: 'price_starter_test' } }] }, current_period_end: Math.floor(Date.now() / 1000) + 86400 } } });

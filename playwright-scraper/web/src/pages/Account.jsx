@@ -87,6 +87,7 @@ export default function AccountPanel({ me, plans, onClose, onChanged, onSignedOu
           {link && <div className="ac-note">{link.emailed ? <><b>Invitation sent to {link.email}.</b> You can also pass on this link.</> : <b>Send this link to {link.email}.</b>} It works once, for {link.expiresInDays} days.<div className="ac-link"><input readOnly value={link.link} onFocus={(e) => e.target.select()} /><button className="px-btn" onClick={() => navigator.clipboard.writeText(link.link).then(() => setMsg({ ok: true, text: 'Link copied.' }))}>Copy</button></div></div>}
         </section>
 
+        <DoNotContact run={run} busy={busy} manage={manage} />
         {manage && <ApiAccess run={run} busy={busy} />}
 
         {msg && <div className={'ac-note ' + (msg.ok ? 'ok' : 'bad')} role="status">{msg.text}</div>}
@@ -121,6 +122,28 @@ function ApiAccess({ run, busy }) {
         <button className="px-btn" disabled={busy === 'wh'}>Save</button>
       </form>
       {d.webhook.url && <p className="ac-small">Each message is signed. Check the <code>X-PF-Signature</code> header with this secret: <code className="ac-secret">{d.webhook.secret}</code></p>}
+    </section>
+  );
+}
+
+// The workspace's do-not-contact list: people and companies no search may return.
+function DoNotContact({ run, busy, manage }) {
+  const [d, setD] = useState(null);
+  const [text, setText] = useState('');
+  const [open, setOpen] = useState(false);
+  const load = () => account.exclusions().then(setD).catch(() => {});
+  useEffect(() => { load(); }, []);
+  if (!d || !d.available) return null;
+  const total = d.people + d.companies;
+  return (
+    <section className="ac-sec">
+      <h3>Do-not-contact list</h3>
+      <p className="ac-small">{total ? `${d.people.toLocaleString('en-US')} ${d.people === 1 ? 'person' : 'people'} and ${d.companies.toLocaleString('en-US')} ${d.companies === 1 ? 'company' : 'companies'} are never returned by a search.` : 'Add your customers, competitors and people who opted out. No search will return them.'}</p>
+      {!open ? <div className="ac-row"><button className="px-btn" onClick={() => setOpen(true)}>Add to the list</button>{manage && total > 0 && <button className="px-link bad" disabled={busy === 'xc'} onClick={() => { if (window.confirm('Remove every entry from the do-not-contact list?')) run('xc', () => account.clearExclusions(), 'The list is now empty.').then(load); }}>Clear the list</button>}</div>
+        : <form className="ac-dnc" onSubmit={async (e) => { e.preventDefault(); const r = await run('xa', () => account.addExclusions(text)); if (r) { setD({ ...r, available: true }); setText(''); setOpen(false); } }}>
+          <textarea rows={5} value={text} onChange={(e) => setText(e.target.value)} placeholder={'One per line:\nhttps://www.linkedin.com/in/a-person\ncompany-website.com'} required aria-label="People and companies to add" />
+          <div className="ac-row"><button className="px-btn primary" disabled={busy === 'xa'}>Add</button><button type="button" className="px-btn ghost" onClick={() => setOpen(false)}>Cancel</button></div>
+        </form>}
     </section>
   );
 }

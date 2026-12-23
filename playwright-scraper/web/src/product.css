@@ -304,3 +304,9 @@
 .px-clientpick input { flex: 1; min-width: 160px; }
 .px-clientrow { display: flex; align-items: center; gap: 10px; margin: -4px 0 14px; font-size: 13px; color: var(--ink-2); }
 .px-clientrow select { height: 32px; font-size: 13px; }
+
+/* ---- only new people ---- */
+.px-check { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); cursor: pointer; }
+.px-check input { width: 17px; height: 17px; margin: 2px 0 0; accent-color: var(--px-accent); flex: none; }
+.px-check b { display: block; font-size: 14px; } .px-check small { display: block; color: var(--ink-3); font-size: 13px; margin-top: 2px; }
+.px-skipnote { margin: -4px 0 14px; font-size: 13px; color: var(--ink-3); }

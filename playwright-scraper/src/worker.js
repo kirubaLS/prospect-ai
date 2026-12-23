@@ -11,6 +11,7 @@ const db = require('./db');
 const engine = require('./engine');
 const records = require('./records');
 const integrations = require('./integrations');
+const exclusions = require('./exclusions');
 const { planOf, concurrencyCaps } = require('./plans');
 
 const HEARTBEAT_MS = parseInt(process.env.WORKER_HEARTBEAT_MS || '10000', 10);
@@ -56,7 +57,9 @@ function startWorker({ store, concurrency = parseInt(process.env.WORKER_CONCURRE
     try {
       const upload = job.task && job.task.type === 'run' && !job.runDone ? await store.takeUpload(job) : null;
       logger.info(`Job ${job.id} "${job.label}": ${(job.task && job.task.type) || 'run'} started on ${id}${job.attempts > 1 ? ` (attempt ${job.attempts})` : ''}`);
-      await engine.runTask(job, { upload });
+      let skip = null;
+      try { skip = await exclusions.loadFor(job); } catch (err) { logger.warn(`Job ${job.id}: could not load the do-not-contact list: ${err.message}`); }
+      await engine.runTask(job, { upload, skip });
       if (lost) return; // another worker owns it now; it has the checkpoint
       if (job._shutdown && job.task && job.task.type === 'run' && !job.runDone && job.status === 'running') {
         // shutting down mid-search: keep the checkpoint and hand the task back to the queue

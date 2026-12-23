@@ -61,6 +61,13 @@
 .ac-webhook { display: flex; align-items: flex-end; gap: 8px; }
 .ac-webhook label { flex: 1; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--ink-2); min-width: 0; }
 
+.ac-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ac-dnc { display: flex; flex-direction: column; gap: 8px; }
+.ac-dnc textarea, .lp-remove textarea { border: 1px solid var(--line-2); border-radius: 10px; padding: 9px 11px; background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; outline: 0; resize: vertical; }
+.ac-dnc textarea:focus, .lp-remove textarea:focus { border-color: var(--px-accent); box-shadow: 0 0 0 3px var(--px-accent-soft); }
+.op-req { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.op-req div:first-child { min-width: 0; } .op-req a { word-break: break-all; } .op-req small { display: block; color: var(--ink-3); }
+
 /* ---- operator screen ---- */
 .op-page { padding: 28px clamp(16px, 4vw, 44px) 60px; gap: 22px; }
 .op-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

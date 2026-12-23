@@ -12,6 +12,7 @@ async function overview() {
     (select count(*)::int from searches) as searches,
     (select count(*)::int from searches where created_at > now() - interval '24 hours') as searches_24h,
     (select count(*)::int from searches where status = 'failed' and created_at > now() - interval '24 hours') as failed_24h,
+    (select count(*)::int from removal_requests where status = 'open') as removal_requests,
     (select count(*)::int from searches where task_status = 'queued') as queued,
     (select count(*)::int from searches where task_status = 'running') as running,
     (select coalesce(sum(units), 0)::int from usage_ledger where kind = 'verified_person' and created_at >= date_trunc('month', now())) as verified_month`);

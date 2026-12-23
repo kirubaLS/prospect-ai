@@ -31,8 +31,10 @@ const normUrl = (u) => String(u || '').trim().toLowerCase().replace(/[?#].*$/, '
 // A person asked to be removed (GDPR / DPDP erasure). Their rows are deleted
 // from every search of every workspace, and they are never stored again.
 async function erasePerson({ profileUrl, reason = '' }) {
-  const url = normUrl(profileUrl);
-  if (!/linkedin\.com\/in\/[^/]+$/.test(url)) throw Object.assign(new Error('give the full LinkedIn profile address of the person'), { status: 400 });
+  // one spelling per profile, so the same person asking twice is one request
+  const key = require('./exclusions').profileKey(profileUrl);
+  const url = key ? `https://www.linkedin.com/in/${key}` : '';
+  if (!key) throw Object.assign(new Error('give the full LinkedIn profile address of the person'), { status: 400 });
   const variants = [url, `${url}/`];
   return db.tx(async (c) => {
     await c.query('insert into suppressions (profile_url, reason) values ($1, $2) on conflict do nothing', [url, String(reason).slice(0, 300)]);
@@ -62,6 +64,31 @@ async function deleteWorkspace(workspaceId) {
   });
 }
 
+// ---- removal requests from the public page ----
+async function requestRemoval({ profileUrl, email = '', note = '' }, ip = null) {
+  // one spelling per profile, so the same person asking twice is one request
+  const key = require('./exclusions').profileKey(profileUrl);
+  const url = key ? `https://www.linkedin.com/in/${key}` : '';
+  if (!key) throw Object.assign(new Error('enter the full address of your LinkedIn profile, like https://www.linkedin.com/in/your-name'), { status: 400 });
+  email = String(email || '').trim().slice(0, 200);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw Object.assign(new Error('enter a valid email address, or leave it empty'), { status: 400 });
+  if (await db.one("select 1 as x from removal_requests where profile_url = $1 and status = 'open'", [url])) return { received: true };
+  await db.query('insert into removal_requests (profile_url, email, note, ip) values ($1, $2, $3, $4)', [url, email || null, String(note || '').trim().slice(0, 1000) || null, ip]);
+  return { received: true };
+}
+async function removalRequests(status = 'open') {
+  return (await db.query('select id, profile_url, email, note, status, created_at, handled_at from removal_requests where status = $1 order by created_at limit 200', [status])).rows;
+}
+// action 'remove' erases the person everywhere; 'dismiss' closes the request without change.
+async function handleRemoval(id, action) {
+  const r = await db.one("select id, profile_url from removal_requests where id = $1 and status = 'open'", [parseInt(id, 10) || 0]);
+  if (!r) throw Object.assign(new Error('no such open request'), { status: 404 });
+  if (action !== 'remove' && action !== 'dismiss') throw Object.assign(new Error('unknown action'), { status: 400 });
+  const out = action === 'remove' ? await erasePerson({ profileUrl: r.profile_url, reason: `request ${r.id}` }) : null;
+  await db.query('update removal_requests set status = $2, handled_at = now() where id = $1', [r.id, action === 'remove' ? 'removed' : 'dismissed']);
+  return { id: r.id, status: action === 'remove' ? 'removed' : 'dismissed', ...(out || {}) };
+}
+
 async function cleanUp() {
   const out = {};
   out.sessions = (await db.query('delete from sessions where expires_at < now()')).rowCount;
@@ -82,4 +109,4 @@ function startMaintenance() {
   return t;
 }
 
-module.exports = { audit, auditTrail, reportError, erasePerson, deleteWorkspace, cleanUp, startMaintenance, RETENTION_DAYS };
+module.exports = { audit, auditTrail, reportError, requestRemoval, removalRequests, handleRemoval, erasePerson, deleteWorkspace, cleanUp, startMaintenance, RETENTION_DAYS };

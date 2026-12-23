@@ -300,6 +300,10 @@ When a search asks for something its plan does not include, that part is left ou
 - **API access** (Scale plan, `integrations.js`): owners and admins create API keys in the account panel. Other software sends `Authorization: Bearer <key>` and can use the same search routes as the web app (`GET|POST /jobs`, `/jobs/:id`, `/jobs/:id/rows`, `/jobs/:id/download`). A key cannot manage the team or the plan. A webhook address gets a signed `search.finished` message (`X-PF-Signature: t=<time>,v1=<HMAC-SHA256 of "<time>.<body>" with the workspace secret>`). The address must be public https.
 - **Search finished email**: sent to the person who started a search that ran longer than a minute, when email is set up.
 
+- **Only new people** (`exclusions.js`): a search skips people the workspace already got in earlier searches (on by default; the last step of a new search has the switch, or send `fresh=0`). Limit: the skipped person is not replaced by the next-best candidate in the same pass, so a company can come back with fewer people or "Nothing new".
+- **Do-not-contact list**: per workspace, in the account panel. LinkedIn profile addresses and company websites, one per line. No search returns them.
+- **Removal requests**: the public page `<your site>/#remove` lets anyone ask for their data to be removed (5 requests an hour per network). Requests wait on the operator screen, where you remove the person everywhere or dismiss the request.
+
 Not built yet: backups (turn on the database host's automatic backups).
 
 ## Several people using the site at once

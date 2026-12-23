@@ -33,6 +33,7 @@ const cache = require('./cache');
 const { PLANS, planOf, planWith, ALL } = require('./plans');
 const integrations = require('./integrations');
 const admin = require('./admin');
+const exclusions = require('./exclusions');
 const profiles = require('./profiles');
 const { MemoryStore } = require('./stores/memory');
 const { PgStore } = require('./stores/pg');
@@ -192,6 +193,9 @@ async function accountRoutes(req, res, url, send) {
     if (p === '/admin/workspaces' && req.method === 'GET') return send(200, { workspaces: await admin.workspaces({ q: url.searchParams.get('q') || '' }), plans: Object.keys(PLANS) });
     const ap = p.match(/^\/admin\/workspaces\/([\w-]+)\/plan$/);
     if (ap && req.method === 'POST') return send(200, await admin.setPlan(ap[1], String((await readJson(req)).plan || '')));
+    if (p === '/admin/removals' && req.method === 'GET') return send(200, { requests: await ops.removalRequests(url.searchParams.get('status') || 'open') });
+    const rm = p.match(/^\/admin\/removals\/(\d+)$/);
+    if (rm && req.method === 'POST') { const out = await ops.handleRemoval(rm[1], String((await readJson(req)).action || '')); await ops.audit(null, 'removal_request.' + out.status, { request: out.id }, meta.ip); return send(200, out); }
     if (p !== '/admin/erase') return send(404, { error: 'not found' });
     if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
     const out = await ops.erasePerson(await readJson(req));
@@ -368,6 +372,12 @@ const server = http.createServer(async (req, res) => {
     // what this server offers, read by the web app before anything else
     if (url.pathname === '/config') return send(200, { accounts: ACCOUNTS, billing: ACCOUNTS && billing.configured(), email: ACCOUNTS && mailer.configured(), google: ACCOUNTS && google.configured(), plans: publicPlans() });
     if (url.pathname === '/plans') return send(200, { plans: publicPlans() });
+    // Anyone can ask for their data to be removed; the request waits for the operator.
+    if (url.pathname === '/privacy/removal' && req.method === 'POST') {
+      if (!ACCOUNTS) return send(503, { error: 'removal requests are not set up on this server' });
+      if (!(await auth.allow(`removal:${ipOf(req)}`, 5, 3600))) return send(429, { error: 'too many requests from this network - try again later' });
+      return send(202, await ops.requestRemoval(await readJson(req), ipOf(req)));
+    }
     if (/^\/(auth|workspace|billing|admin)(\/|$)/.test(url.pathname)) {
       if (!ACCOUNTS) return send(404, { error: 'accounts are not enabled on this server (no database configured)' });
       return await accountRoutes(req, res, url, send);
@@ -398,6 +408,15 @@ const server = http.createServer(async (req, res) => {
       if (!can) throw needPlan('savedProfiles', 'Saving customer profiles');
       if (req.method === 'POST' && !pm[1]) { const saved = await profiles.save(ctx, await readJson(req)); await ops.audit(ctx, 'profile.saved', { name: saved.name }, ipOf(req)); return send(201, saved); }
       if (req.method === 'DELETE' && pm[1]) { await profiles.remove(ctx, pm[1]); return send(200, { ok: true }); }
+      return send(405, { error: 'method not allowed' });
+    }
+
+    // The workspace's do-not-contact list (accounts only).
+    if (url.pathname === '/exclusions') {
+      if (!ACCOUNTS) return send(200, { people: 0, companies: 0, latest: [], available: false });
+      if (req.method === 'GET') return send(200, { ...(await exclusions.summary(ctx)), available: true });
+      if (req.method === 'POST') { const out = await exclusions.add(ctx, (await readJson(req)).text); await ops.audit(ctx, 'exclusions.added', { added: out.added }, ipOf(req)); return send(200, out); }
+      if (req.method === 'DELETE') { if (!auth.canManage(ctx.role)) return send(403, { error: 'only an owner or admin can clear the list' }); const n = await exclusions.clear(ctx); await ops.audit(ctx, 'exclusions.cleared', { removed: n }, ipOf(req)); return send(200, { removed: n }); }
       return send(405, { error: 'method not allowed' });
     }
 
@@ -442,7 +461,7 @@ const server = http.createServer(async (req, res) => {
       // and the label always come from the project.
       const ov = (k) => url.searchParams.get(k);
       const edited = !!(ov('geography') || ov('icp') || ov('count'));
-      const who = { owner: ctx.owner || null, workspaceId: ctx.workspaceId, createdBy: ctx.userId || null, maxCompanies: plan ? plan.maxCompaniesPerSearch : null, features: ACCOUNTS ? featuresOf(ctx) : null };
+      const who = { owner: ctx.owner || null, workspaceId: ctx.workspaceId, createdBy: ctx.userId || null, maxCompanies: plan ? plan.maxCompaniesPerSearch : null, features: ACCOUNTS ? featuresOf(ctx) : null, skipKnown: ACCOUNTS && url.searchParams.get('fresh') !== '0' };
       const { job, task } = engine.createJob(preset ? {
         ...who,
         fileBuffer: body,

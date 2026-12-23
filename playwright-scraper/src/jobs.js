@@ -570,7 +570,9 @@ function companyRow(company, status, note, org) {
 // a UI can show live counts; `shouldStop()` lets a run end early.
 // `resume` ({ done, state }) continues a run that was interrupted: the first `done`
 // companies are skipped (their rows are already in `rows`) and the counters carry on.
-async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename, params, onProgress = () => {}, shouldStop = () => false, fetchImpl, rows = [], onPool = null, resume = null }) {
+async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename, params, onProgress = () => {}, shouldStop = () => false, fetchImpl, rows = [], onPool = null, resume = null, avoid = null }) {
+  // `avoid` ({ companyBlocked(domain), filterPeople(people) -> { keep, dropped } }) leaves out companies on the
+  // do-not-contact list and people the workspace must not get again.
   if (!apiKey && !givenSource) throw new Error('the people data source is not configured on the server');
   const source = sources.asSource(givenSource || apiKey);
   const companies = parseCompaniesFile(fileBuffer, filename);
@@ -582,7 +584,7 @@ async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename
   const skip = resume && resume.done > 0 ? Math.min(resume.done, companies.length) : 0;
   if (skip) {
     const prev = resume.state || {};
-    for (const k of ['found', 'notFound', 'noPeople', 'prospects', 'errors', 'skipped', 'pooled']) if (typeof prev[k] === 'number') state[k] = prev[k];
+    for (const k of ['found', 'notFound', 'noPeople', 'prospects', 'errors', 'skipped', 'pooled', 'alreadyHad']) if (typeof prev[k] === 'number') state[k] = prev[k];
     if (prev.apollo && typeof prev.apollo === 'object') for (const [k, v] of Object.entries(prev.apollo)) if (typeof v === 'number' || (v && typeof v === 'object')) ledger[k] = v;
     state.done = skip;
     logger.info(`Resuming after ${skip} of ${companies.length} companies`);
@@ -643,6 +645,14 @@ async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename
             ? `Industry "${org.industry}" not in ICP list`
             : '';
         // Company-level wishes from the brief: a kind of company not wanted, a size range.
+        if (avoid && avoid.companyBlocked(org.domain || company.Domain || company.Website || '')) {
+          logger.info(`[${name}] skipped: on the do-not-contact list`);
+          rows.push({ ...companyRow(company, 'On your do-not-contact list', 'This company is on your do-not-contact list', org), name: 'On your do-not-contact list' });
+          state.skipped = (state.skipped || 0) + 1;
+          state.done++;
+          onProgress(state);
+          continue;
+        }
         const unwanted = notWanted(`${org.industry || ''} | ${org.name || ''}`, params.exclude);
         const size = unwanted ? { skip: false } : await sizeCheck(org, params, opts);
         if (unwanted || size.skip) {
@@ -671,6 +681,20 @@ async function runJob({ apiKey, source: givenSource = null, fileBuffer, filename
           state.pooled = (state.pooled || 0) + pool.length;
         } else {
           people = await findPeople(source, org, params, opts);
+        }
+        if (avoid && people.length) {
+          const f = avoid.filterPeople(people);
+          if (f.dropped) {
+            state.alreadyHad = (state.alreadyHad || 0) + f.dropped;
+            people = f.keep;
+            if (!people.length) {
+              rows.push({ ...companyRow(company, 'Nothing new', `${f.dropped} matching ${f.dropped === 1 ? 'person is' : 'people are'} already in your earlier searches or on your do-not-contact list`, org), name: 'Nothing new' });
+              state.skipped = (state.skipped || 0) + 1;
+              state.done++;
+              onProgress(state);
+              continue;
+            }
+          }
         }
         // By domain the company's own name comes back on each person.
         if (!org.id && people.length && people[0].apolloOrgName && !company['Company Name']) org.name = people[0].apolloOrgName;

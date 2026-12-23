@@ -14,6 +14,7 @@ const { sourceFromEnv } = require('./sources');
 const costs = require('./costs');
 const activity = require('./activity');
 const verify = require('./verify');
+const exclusions = require('./exclusions');
 
 // The people-data source every job uses (PEOPLE_SOURCE, default apollo); null when its key is missing.
 const PEOPLE_SOURCE = sourceFromEnv();
@@ -99,12 +100,18 @@ async function nextCandidates(job, key, org, n, exclude) {
       const batch = [];
       while (pool.length && batch.length < n - people.length) { const p = pool.shift(); if (!exclude.has(personKey(p))) batch.push(p); }
       if (!batch.length) break;
-      people.push(...await resolvePeople(PEOPLE_SOURCE, org, batch, job.params, opts)); // rejected (non-ICP on LinkedIn) are not returned, so draw again
+      people.push(...notSkipped(job, await resolvePeople(PEOPLE_SOURCE, org, batch, job.params, opts))); // rejected (non-ICP on LinkedIn) and skipped people are not returned, so draw again
     }
     logger.info(`Job ${job.id}: ${org.name}: ${people.length} taken from the reserve, ${pool.length} left`);
     return people;
   }
-  return findPeople(PEOPLE_SOURCE, org, { ...job.params, peoplePerCompany: n }, opts);
+  return notSkipped(job, await findPeople(PEOPLE_SOURCE, org, { ...job.params, peoplePerCompany: n }, opts));
+}
+// People on the do-not-contact list, or already in the workspace's earlier searches, never enter a search.
+function notSkipped(job, people) {
+  const f = exclusions.filterPeople(job._skip, people);
+  if (f.dropped && job.progress) job.progress.alreadyHad = (job.progress.alreadyHad || 0) + f.dropped;
+  return f.keep;
 }
 
 // Remove job.rows[idx] (remembered so it never comes back) and, unless
@@ -338,7 +345,7 @@ function publicJob(j, ahead = null) {
     expansions: j.expansionCount || (j.expansions && Object.keys(j.expansions).length) || 0,
     label: j.label,
     filename: j.filename,
-    params: { geography: j.paramsText.geography, icp: j.paramsText.icp, peoplePerCompany: j.params.peoplePerCompany, locations: j.params.locations, icpKeywords: j.params.icpKeywords, industries: j.params.industries, priorities: j.params.priorities || null, companySize: j.params.companySize || null, exclude: j.params.exclude || [], resolve: j.params.resolve, activityCheck: !!j.params.activityCheck, activityScheme: j.params.activityScheme || 'standard', activityAutoFill: !!j.params.activityAutoFill, auto: !!j.params.auto, finalTarget: j.params.finalTarget || j.params.peoplePerCompany, candidatePool: j.params.candidatePool || null, autoRounds: j.params.autoRounds || null, searchExhausted: !!j.params.searchExhausted },
+    params: { geography: j.paramsText.geography, icp: j.paramsText.icp, peoplePerCompany: j.params.peoplePerCompany, locations: j.params.locations, icpKeywords: j.params.icpKeywords, industries: j.params.industries, priorities: j.params.priorities || null, companySize: j.params.companySize || null, exclude: j.params.exclude || [], resolve: j.params.resolve, activityCheck: !!j.params.activityCheck, activityScheme: j.params.activityScheme || 'standard', activityAutoFill: !!j.params.activityAutoFill, auto: !!j.params.auto, finalTarget: j.params.finalTarget || j.params.peoplePerCompany, candidatePool: j.params.candidatePool || null, autoRounds: j.params.autoRounds || null, searchExhausted: !!j.params.searchExhausted, skipKnown: !!j.params.skipKnown },
     status: j.status,
     queuedAt: j.queuedAt || null,
     startedAt: j.startedAt,
@@ -353,7 +360,7 @@ function publicJob(j, ahead = null) {
 }
 
 // Checks the request and builds the job record plus its first task. Nothing is stored here.
-function createJob({ owner = null, workspaceId = 'local', createdBy = null, fileBuffer, filename, project = null, geography, icp, size = '', exclude = '', peoplePerCompany, label, resolve, activityCheck = false, activityScheme = 'standard', activityMaxItems = null, activityAutoFill = false, auto = false, candidatePool = 7, autoRounds = 2, maxCompanies = null, features = null }) {
+function createJob({ owner = null, workspaceId = 'local', createdBy = null, fileBuffer, filename, project = null, geography, icp, size = '', exclude = '', peoplePerCompany, label, resolve, activityCheck = false, activityScheme = 'standard', activityMaxItems = null, activityAutoFill = false, auto = false, candidatePool = 7, autoRounds = 2, maxCompanies = null, features = null, skipKnown = false }) {
   // `features` (accounts mode) is what the workspace's plan includes; anything else asked for is left out and noted
   const left = [];
   if (features) {
@@ -394,7 +401,7 @@ function createJob({ owner = null, workspaceId = 'local', createdBy = null, file
     pools: {}, // company key -> matches not yet looked at (auto mode)
     expansions: {}, // company key -> [{ priority, added: [...designations] }]
     notice: left.length ? `Not included in your plan, so left out of this search: ${left.join(' and ')}.` : null,
-    params: { ...secrets(), ...(aiOff ? { ai: null, aiOff: true } : {}), locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), roleMatching: ROLE_MATCHING, picker: PICKER, companySize: parseSize(size), exclude: String(exclude || '').split(/[,;\n]+/).map((x) => x.trim()).filter((x) => x.length >= 3).slice(0, 20), research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
+    params: { ...secrets(), ...(aiOff ? { ai: null, aiOff: true } : {}), skipKnown: !!skipKnown, locations, industries, icpKeywords: keywords, priorities, peoplePerCompany: count, resolve, activityCheck: !!activityCheck, activityScheme: ['yard', 'sharp'].includes(activityScheme) ? activityScheme : 'standard', activityMaxItems: parseInt(activityMaxItems, 10) || null, activityAutoFill: !!activityAutoFill && !auto, auto: !!auto, finalTarget, candidatePool: pool, autoRounds: Math.max(1, parseInt(autoRounds, 10) || 2), roleMatching: ROLE_MATCHING, picker: PICKER, companySize: parseSize(size), exclude: String(exclude || '').split(/[,;\n]+/).map((x) => x.trim()).filter((x) => x.length >= 3).slice(0, 20), research: RESEARCH_MAX_SEARCHES > 0 && SEARCH_PROVIDERS.length > 0, researchMaxSearches: RESEARCH_MAX_SEARCHES },
     status: 'queued',
     queuedAt: new Date().toISOString(),
     startedAt: null,
@@ -426,6 +433,7 @@ async function taskRun(job, { upload }) {
       shouldStop: () => job.stopRequested,
       rows: job.rows,
       resume,
+      avoid: job._skip ? { companyBlocked: (d) => exclusions.companyBlocked(job._skip, d), filterPeople: (people) => exclusions.filterPeople(job._skip, people) } : null,
       onPool: (company, org, pool, expansions) => {
         const key = `${(org && org.name) || company['Company Name'] || ''}|${company.Website || ''}|${company['LinkedIn URL'] || ''}`;
         job.pools[key] = pool;
@@ -502,6 +510,7 @@ async function taskActivity(job, task) {
 // Runs the job's waiting task to its end. Errors are recorded on the job, never thrown,
 // unless the process itself is going down (then the task stays queued for another worker).
 async function runTask(job, ctx = {}) {
+  job._skip = ctx.skip || null; // do-not-contact list and people already delivered (not stored with the job)
   const task = job.task || { type: 'run' };
   const priorStatus = job.status;
   try {

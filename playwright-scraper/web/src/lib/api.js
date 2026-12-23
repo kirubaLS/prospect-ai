@@ -50,6 +50,10 @@ export const account = {
   addClient: (name) => call('/clients', json('POST', { name })),
   deleteClient: (id) => call('/clients/' + id, { method: 'DELETE' }),
   setJobClient: (jobId, client) => call(`/jobs/${jobId}/client`, json('POST', { client })),
+  exclusions: () => call('/exclusions'),
+  addExclusions: (text) => call('/exclusions', json('POST', { text })),
+  clearExclusions: () => call('/exclusions', { method: 'DELETE' }),
+  requestRemoval: (body) => call('/privacy/removal', json('POST', body)),
   apiAccess: () => call('/workspace/api-keys'),
   createKey: (name) => call('/workspace/api-keys', json('POST', { name })),
   revokeKey: (id) => call('/workspace/api-keys/' + id, { method: 'DELETE' }),
@@ -89,5 +93,7 @@ export const operator = (token) => { const c = adminCall(token); return {
   stats: () => c('/admin/stats'),
   workspaces: (q) => c('/admin/workspaces?q=' + encodeURIComponent(q || '')),
   setPlan: (id, plan) => c(`/admin/workspaces/${id}/plan`, 'POST', { plan }),
+  removals: () => c('/admin/removals'),
+  handleRemoval: (id, action) => c('/admin/removals/' + id, 'POST', { action }),
   erase: (profileUrl, reason) => c('/admin/erase', 'POST', { profileUrl, reason })
 }; };

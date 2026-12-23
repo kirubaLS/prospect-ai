@@ -13,6 +13,7 @@ export default function Admin() {
   const [typed, setTyped] = useState('');
   const [ov, setOv] = useState(null);
   const [list, setList] = useState(null);
+  const [reqs, setReqs] = useState([]);
   const [plans, setPlans] = useState([]);
   const [q, setQ] = useState('');
   const [msg, setMsg] = useState(null);
@@ -21,8 +22,8 @@ export default function Admin() {
 
   async function load(query = q) {
     try {
-      const [o, w] = await Promise.all([op.overview(), op.workspaces(query)]);
-      setOv(o); setList(w.workspaces); setPlans(w.plans);
+      const [o, w, r] = await Promise.all([op.overview(), op.workspaces(query), op.removals()]);
+      setOv(o); setList(w.workspaces); setPlans(w.plans); setReqs(r.requests);
     } catch (e) {
       if (e.status === 403) { setToken(''); try { sessionStorage.removeItem('adminToken'); } catch {} setMsg({ text: 'That token was not accepted.' }); } else setMsg({ text: e.message });
     }
@@ -45,6 +46,11 @@ export default function Admin() {
   async function changePlan(w, plan) {
     setMsg(null);
     try { await op.setPlan(w.id, plan); setMsg({ ok: true, text: `${w.name} is now on ${plan}.` }); load(); } catch (e) { setMsg({ text: e.message }); }
+  }
+  async function handle(r, action) {
+    if (action === 'remove' && !window.confirm('Delete this person from every search of every workspace? This cannot be undone.')) return;
+    setMsg(null);
+    try { const out = await op.handleRemoval(r.id, action); setMsg({ ok: true, text: action === 'remove' ? `Removed. ${out.peopleRemoved || 0} stored record${out.peopleRemoved === 1 ? '' : 's'} deleted. Tell the person it is done${r.email ? ': ' + r.email : ''}.` : 'Request closed without change.' }); load(); } catch (e) { setMsg({ text: e.message }); }
   }
   async function doErase(e) {
     e.preventDefault(); setMsg(null);
@@ -80,7 +86,17 @@ export default function Admin() {
       </section>
 
       <section className="op-sec">
-        <h2>Remove a person on request</h2>
+        <h2>Removal requests{reqs.length ? ` (${reqs.length})` : ''}</h2>
+        <p className="ac-small">Sent from the public "Remove my data" page. Check that the request is real before you remove; privacy laws set a time limit for answering (often one month).</p>
+        {reqs.length === 0 && <p className="ac-small">No open requests.</p>}
+        {reqs.map((r) => <div className="op-req" key={r.id}>
+          <div><a className="px-link" href={r.profile_url} target="_blank" rel="noreferrer noopener">{r.profile_url}</a><small>{day(r.created_at)}{r.email ? ' · ' + r.email : ' · no email given'}{r.note ? ' · ' + r.note : ''}</small></div>
+          <div className="op-row"><button className="px-btn danger" onClick={() => handle(r, 'remove')}>Remove person</button><button className="px-btn ghost" onClick={() => handle(r, 'dismiss')}>Dismiss</button></div>
+        </div>)}
+      </section>
+
+      <section className="op-sec">
+        <h2>Remove a person directly</h2>
         <p className="ac-small">Deletes the person from every search of every workspace and never stores them again. This cannot be undone.</p>
         <form className="op-row" onSubmit={doErase}>
           <input placeholder="https://www.linkedin.com/in/the-person" value={erase.url} onChange={(e) => setErase((x) => ({ ...x, url: e.target.value }))} required aria-label="LinkedIn profile address" />

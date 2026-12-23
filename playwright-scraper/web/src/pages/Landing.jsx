@@ -1,3 +1,5 @@
+import { account as accountApi } from '../lib/api.js';
+import '../account.css';
 import { useEffect, useRef, useState, createContext, useContext } from 'react';
 import { PLANS, COMPARE, FAQ, YEARLY_DISCOUNT, CONTACT_EMAIL } from '../lib/plans.js';
 import '../product.css';
@@ -28,13 +30,15 @@ function useReveal(dep) {
 const Limits = createContext(null);
 const perMonth = (limits, id, fallback) => { const l = limits && limits.find((x) => x.id === id); return l && l.verifiedPerMonth ? `${l.verifiedPerMonth.toLocaleString('en-US')} verified people per month` : fallback; };
 
+const pageOf = () => (location.hash === '#pricing' ? 'pricing' : location.hash === '#remove' ? 'remove' : 'home');
+
 export default function Landing({ onStart, theme, setTheme, plans = null, signedIn = false }) {
-  const [page, setPage] = useState(() => (location.hash === '#pricing' ? 'pricing' : 'home'));
+  const [page, setPage] = useState(() => pageOf());
   const [scrolled, setScrolled] = useState(false);
   useReveal(page);
   useEffect(() => { const h = () => setScrolled(window.scrollY > 8); h(); window.addEventListener('scroll', h, { passive: true }); return () => window.removeEventListener('scroll', h); }, []);
-  useEffect(() => { const h = () => setPage(location.hash === '#pricing' ? 'pricing' : 'home'); window.addEventListener('hashchange', h); return () => window.removeEventListener('hashchange', h); }, []);
-  const go = (p) => { history.pushState(null, '', p === 'pricing' ? '#pricing' : location.pathname + location.search); setPage(p); window.scrollTo({ top: 0 }); };
+  useEffect(() => { const h = () => setPage(pageOf()); window.addEventListener('hashchange', h); return () => window.removeEventListener('hashchange', h); }, []);
+  const go = (p) => { history.pushState(null, '', p === 'home' ? location.pathname + location.search : '#' + p); setPage(p); window.scrollTo({ top: 0 }); };
 
   return (
     <div className="px lp">
@@ -49,10 +53,10 @@ export default function Landing({ onStart, theme, setTheme, plans = null, signed
           <button className="px-btn primary" onClick={onStart}>{signedIn ? 'Open the app' : 'Start free'}</button>
         </div>
       </header>
-      <Limits.Provider value={plans}><main key={page} className="lp-page">{page === 'pricing' ? <Pricing onStart={onStart} /> : <Home onStart={onStart} go={go} />}</main></Limits.Provider>
+      <Limits.Provider value={plans}><main key={page} className="lp-page">{page === 'pricing' ? <Pricing onStart={onStart} /> : page === 'remove' ? <RemoveMe /> : <Home onStart={onStart} go={go} />}</main></Limits.Provider>
       <footer className="lp-foot">
         <div><span className="px-brand"><span className="px-logo"><Icon d={I.search} size={15} /></span>Prospect Finder</span><p>The right people at the right companies, checked before you pay.</p></div>
-        <nav><button onClick={() => go('home')}>Product</button><button onClick={() => go('pricing')}>Pricing</button><button onClick={onStart}>Open the app</button></nav>
+        <nav><button onClick={() => go('home')}>Product</button><button onClick={() => go('pricing')}>Pricing</button><button onClick={onStart}>Open the app</button><button onClick={() => go('remove')}>Remove my data</button></nav>
       </footer>
     </div>
   );
@@ -204,4 +208,28 @@ function Pricing({ onStart }) {
     </section>
     <FinalCta onStart={onStart} />
   </>;
+}
+
+// Anyone can ask for their own data to be removed. The request goes to the operator.
+function RemoveMe() {
+  const [f, setF] = useState({ profileUrl: '', email: '', note: '' });
+  const [state, setState] = useState(null); // null | 'busy' | 'done' | { error }
+  async function submit(e) {
+    e.preventDefault(); setState('busy');
+    try { await accountApi.requestRemoval(f); setState('done'); } catch (err) { setState({ error: err.message }); }
+  }
+  return (
+    <section className="lp-remove">
+      <h1>Remove my data</h1>
+      <p>Prospect Finder helps companies find business contacts. If you do not want your professional details to appear in its results, tell us here. We will delete what is stored about you and not store it again.</p>
+      {state === 'done' ? <div className="ac-note ok" role="status">Your request is received. We will review it and remove your details.</div> : (
+        <form onSubmit={submit}>
+          <label>Your LinkedIn profile address<input type="url" required placeholder="https://www.linkedin.com/in/your-name" value={f.profileUrl} onChange={(e) => setF({ ...f, profileUrl: e.target.value })} /></label>
+          <label>Your email <i>(optional, so we can confirm it is done)</i><input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
+          <label>Anything we should know <i>(optional)</i><textarea rows={3} maxLength={1000} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></label>
+          {state && state.error && <div className="ac-note bad" role="alert">{state.error}</div>}
+          <button className="px-btn primary lg" disabled={state === 'busy'}>Send request</button>
+        </form>)}
+    </section>
+  );
 }

@@ -287,11 +287,18 @@ Plans and what they include (`plans.js`, enforced on the server; the web app sho
 | Company size and "not wanted" filters | no | no | yes | yes |
 | Saved customer profiles | no | no | yes | yes |
 | AI reading of unusual designations | no | no | yes | yes |
+| Client projects | no | no | no | yes |
+| API keys and webhook | no | no | no | yes |
 
 When a search asks for something its plan does not include, that part is left out and the search says so. Change what a plan includes with `PLAN_LIMITS`, e.g. `{"free":{"features":{"export":true}}}`. Without a database every feature is on.
 
 - **Saved customer profiles** (`profiles.js`): "Save this customer for next time" on the first step keeps the description and its settings for the whole workspace; pick it again above the description box.
 - **Continue with Google** (`google.js`): set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and register `<your site>/auth/google/callback` as the redirect address at Google. A Google address that already has an account signs in to it; a new one gets its own workspace or joins from an invitation. Not tested against Google itself yet.
+
+- **Operator screen** (`admin.js`, open `<your site>/?admin`): for the people who run the service. Enter `ADMIN_TOKEN` to see totals (workspaces, accounts, searches, queue, failures), search workspaces, set a workspace's plan by hand, and remove a person on request.
+- **Client projects** (Scale plan): folders for searches. Choose one on the last step of a new search, filter the Searches list by it, or move a finished search.
+- **API access** (Scale plan, `integrations.js`): owners and admins create API keys in the account panel. Other software sends `Authorization: Bearer <key>` and can use the same search routes as the web app (`GET|POST /jobs`, `/jobs/:id`, `/jobs/:id/rows`, `/jobs/:id/download`). A key cannot manage the team or the plan. A webhook address gets a signed `search.finished` message (`X-PF-Signature: t=<time>,v1=<HMAC-SHA256 of "<time>.<body>" with the workspace secret>`). The address must be public https.
+- **Search finished email**: sent to the person who started a search that ran longer than a minute, when email is set up.
 
 Not built yet: backups (turn on the database host's automatic backups).
 

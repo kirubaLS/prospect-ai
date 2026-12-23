@@ -30,7 +30,9 @@ const records = require('./records');
 const ops = require('./ops');
 const gateway = require('./gateway');
 const cache = require('./cache');
-const { PLANS, planOf, planWith, FULL } = require('./plans');
+const { PLANS, planOf, planWith, ALL } = require('./plans');
+const integrations = require('./integrations');
+const admin = require('./admin');
 const profiles = require('./profiles');
 const { MemoryStore } = require('./stores/memory');
 const { PgStore } = require('./stores/pg');
@@ -110,8 +112,15 @@ function ownerOf(req, url) {
 }
 
 // Who is asking: the signed-in person and their workspace, or (without accounts) the owner token.
-async function contextOf(req, url) {
+async function contextOf(req, url, allowKey = false) {
   if (!ACCOUNTS) { const owner = ownerOf(req, url); return owner ? { owner, workspaceId: 'local', role: 'owner', plan: null } : null; }
+  // other software signs requests with an API key; people use the session cookie
+  const bearer = String(req.headers.authorization || '').match(/^Bearer\s+(\S+)$/i);
+  if (bearer) {
+    if (!allowKey) return null;
+    const k = await integrations.contextOfKey(bearer[1]);
+    return k && (planOf(k.plan).features || {}).api ? k : null;
+  }
   const token = auth.readCookie(req);
   const s = await auth.sessionOf(token);
   return s ? { ...s, token } : null;
@@ -149,7 +158,7 @@ function serveStatic(res, rel) {
 }
 
 // what the asker's plan includes; without accounts everything is on
-const featuresOf = (ctx) => (ACCOUNTS ? planOf(ctx && ctx.plan).features || {} : FULL);
+const featuresOf = (ctx) => (ACCOUNTS ? planOf(ctx && ctx.plan).features || {} : ALL);
 const needPlan = (feature, what) => Object.assign(new Error(`${what} is part of the ${planWith(feature)} plan - upgrade to use it`), { status: 402, upgrade: true });
 const publicPlans = () => Object.entries(PLANS).map(([id, p]) => ({ id, name: p.name, verifiedPerMonth: p.verifiedPerMonth, concurrentSearches: p.concurrentSearches, maxCompaniesPerSearch: p.maxCompaniesPerSearch, features: p.features || {}, buyOnline: Object.values(billing.priceIds()).some((v) => v.plan === id) }));
 
@@ -175,10 +184,15 @@ async function accountRoutes(req, res, url, send) {
     const raw = (await readBody(req, 1024 * 1024)).toString('utf8');
     return send(200, { received: true, result: await billing.webhook(raw, req.headers['stripe-signature']) });
   }
-  if (p === '/admin/erase' || p === '/admin/stats') {
+  if (p.startsWith('/admin/')) {
     const given = String(req.headers['x-admin-token'] || '');
     if (!ADMIN_TOKEN || given.length !== ADMIN_TOKEN.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(ADMIN_TOKEN))) return send(403, { error: 'admin token required' });
     if (p === '/admin/stats') return send(200, { queue: await store.stats({}), gateway: gateway.stats(), cache: cache.stats, worker: worker ? { id: worker.id, active: worker.active() } : null, uptimeMin: Math.round((Date.now() - processStartedAt) / 60000) });
+    if (p === '/admin/overview') return send(200, await admin.overview());
+    if (p === '/admin/workspaces' && req.method === 'GET') return send(200, { workspaces: await admin.workspaces({ q: url.searchParams.get('q') || '' }), plans: Object.keys(PLANS) });
+    const ap = p.match(/^\/admin\/workspaces\/([\w-]+)\/plan$/);
+    if (ap && req.method === 'POST') return send(200, await admin.setPlan(ap[1], String((await readJson(req)).plan || '')));
+    if (p !== '/admin/erase') return send(404, { error: 'not found' });
     if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
     const out = await ops.erasePerson(await readJson(req));
     await ops.audit(null, 'person.erased', { searchesChanged: out.searchesChanged }, meta.ip);
@@ -287,6 +301,17 @@ async function accountRoutes(req, res, url, send) {
     return send(200, { ok: true }, withCookie(null));
   }
 
+  if (p.startsWith('/workspace/api-keys') || p === '/workspace/webhook') {
+    if (!auth.canManage(ctx.role)) return send(403, { error: 'only an owner or admin can manage API access' });
+    const can = !!featuresOf(ctx).api;
+    if (req.method === 'GET') return send(200, can ? { available: true, keys: await integrations.keys(ctx), webhook: await integrations.webhookOf(ctx) } : { available: false, plan: planWith('api'), keys: [], webhook: { url: '', secret: '' } });
+    if (!can) throw needPlan('api', 'API access');
+    if (p === '/workspace/webhook' && req.method === 'POST') { const w = await integrations.setWebhook(ctx, (await readJson(req)).url); await ops.audit(ctx, 'webhook.changed', { set: !!w.url }, meta.ip); return send(200, w); }
+    if (p === '/workspace/api-keys' && req.method === 'POST') { const k = await integrations.createKey(ctx, (await readJson(req)).name); await ops.audit(ctx, 'api_key.created', { key: k.id }, meta.ip); return send(201, k); }
+    const km = p.match(/^\/workspace\/api-keys\/([\w-]+)$/);
+    if (km && req.method === 'DELETE') { await integrations.revokeKey(ctx, km[1]); await ops.audit(ctx, 'api_key.revoked', { key: km[1] }, meta.ip); return send(200, { ok: true }); }
+    return send(405, { error: 'method not allowed' });
+  }
   if (p === '/billing/checkout' && req.method === 'POST') {
     if (!auth.canManage(ctx.role)) return send(403, { error: 'only an owner or admin can change the plan' });
     const b = await readJson(req);
@@ -350,7 +375,7 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === '/presets') return send(200, { sourceReady: !!PEOPLE_SOURCE, searchProviders: SEARCH_PROVIDERS.map((p) => p.name), apify: APIFY.configured, llm: LLM.configured ? LLM.model : null, ai: AI.configured, presets: presets() });
 
-    const ctx = await contextOf(req, url);
+    const ctx = await contextOf(req, url, true);
     if (ACCOUNTS && !ctx) return send(401, { error: 'sign in first', signedOut: true });
     // with accounts, the database shows this workspace's rows only for the rest of the request
     const scoped = (fn) => (ACCOUNTS ? db.asWorkspace(ctx.workspaceId, fn) : fn());
@@ -373,6 +398,18 @@ const server = http.createServer(async (req, res) => {
       if (!can) throw needPlan('savedProfiles', 'Saving customer profiles');
       if (req.method === 'POST' && !pm[1]) { const saved = await profiles.save(ctx, await readJson(req)); await ops.audit(ctx, 'profile.saved', { name: saved.name }, ipOf(req)); return send(201, saved); }
       if (req.method === 'DELETE' && pm[1]) { await profiles.remove(ctx, pm[1]); return send(200, { ok: true }); }
+      return send(405, { error: 'method not allowed' });
+    }
+
+    // Client projects: folders for searches (accounts only).
+    const cm = url.pathname.match(/^\/clients(?:\/([\w-]+))?$/);
+    if (cm) {
+      if (!ACCOUNTS) return send(200, { clients: [], available: false });
+      const can = !!featuresOf(ctx).clients;
+      if (req.method === 'GET' && !cm[1]) return send(200, { clients: can ? await integrations.clients(ctx) : [], available: can, plan: planWith('clients') });
+      if (!can) throw needPlan('clients', 'Client projects');
+      if (req.method === 'POST' && !cm[1]) return send(201, await integrations.addClient(ctx, (await readJson(req)).name));
+      if (req.method === 'DELETE' && cm[1]) { await integrations.removeClient(ctx, cm[1]); return send(200, { ok: true }); }
       return send(405, { error: 'method not allowed' });
     }
 
@@ -443,13 +480,19 @@ const server = http.createServer(async (req, res) => {
         candidatePool: url.searchParams.get('pool') || 7,
         autoRounds: url.searchParams.get('rounds') || 2
       });
+      if (ACCOUNTS && url.searchParams.get('client')) {
+        if (!featuresOf(ctx).clients) throw needPlan('clients', 'Client projects');
+        const cl = await integrations.clientOf(ctx, url.searchParams.get('client'));
+        if (!cl) return send(400, { error: 'no such client project' });
+        job.client = { id: cl.id, name: cl.name };
+      }
       await store.create(job, body, task);
       await ops.audit(ctx, 'search.started', { search: job.id, label: job.label }, ipOf(req));
       if (worker) worker.poke();
       return send(202, { status: 'queued', job: publicJob(job, await store.ahead(job)) });
     }
 
-    const m = url.pathname.match(/^\/jobs\/([a-f0-9]+)(?:\/(stop|download|rows|activity|auto))?(?:\/(\d+))?$/);
+    const m = url.pathname.match(/^\/jobs\/([a-f0-9]+)(?:\/(stop|download|rows|activity|auto|client))?(?:\/(\d+))?$/);
     if (!m) return send(404, { error: 'not found', routes: ['/', '/healthz', '/readyz', '/config', '/presets', 'GET|POST /jobs', '/jobs/:id', '/jobs/:id/rows', 'POST /jobs/:id/stop', '/jobs/:id/download?format=csv|xlsx|tsv', 'DELETE /jobs/:id/rows/:index[?replace=0]', 'GET|POST|DELETE /jobs/:id/activity'] });
     if (!ctx) return send(404, { error: 'unknown or expired job' });
     const job = await store.open(m[1], ACCOUNTS ? scopeOf(ctx) : null);
@@ -458,6 +501,16 @@ const server = http.createServer(async (req, res) => {
     const working = !!job.taskStatus;
 
     if (!m[2]) return send(200, publicJob(job, await store.ahead(job)));
+    if (m[2] === 'client' && req.method === 'POST') {
+      // move a search into a client project, or out of every one ({"client": null})
+      if (!ACCOUNTS || !featuresOf(ctx).clients) throw needPlan('clients', 'Client projects');
+      if (working) return send(409, { error: 'wait for the search to finish' });
+      const want = (await readJson(req)).client;
+      const cl = want ? await integrations.clientOf(ctx, want) : null;
+      if (want && !cl) return send(400, { error: 'no such client project' });
+      const r = await db.query("update searches set state = case when $3::jsonb is null then state - 'client' else jsonb_set(state, '{client}', $3::jsonb) end where id = $1 and workspace_id = $2", [job.id, ctx.workspaceId, cl ? JSON.stringify({ id: cl.id, name: cl.name }) : null]);
+      return send(r.rowCount ? 200 : 404, { client: cl ? { id: cl.id, name: cl.name } : null });
+    }
     if (m[2] === 'stop' && req.method === 'POST') {
       const r = await store.requestStop(job.id);
       if (r === 'dequeued') {
